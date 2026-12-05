@@ -8,7 +8,7 @@ use std::{fs::File, io::{self,Read,Seek,SeekFrom}, path::Path,
 
 #[derive(Debug)]
 pub enum Error {
-    Io(io::Error), Format, Pcm(pcm_stream::Error), DecoderExit,
+    Io(io::Error), Format, Pcm(pcm_stream::Error), DecoderExit, ChangedSource,
 }
 impl From<io::Error> for Error {
     fn from(e:io::Error)->Self {Self::Io(e)}
@@ -111,15 +111,38 @@ pub struct WavDecoder {
     pub format:Format,
 }
 
+/// File identity for a session-bound loudness measurement. Detects
+/// ordinary replacement or edits, not an adversarial concurrent writer.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct FileStamp {
+    dev:u64, ino:u64, len:u64, mtime:i64, mtime_ns:i64, ctime:i64, ctime_ns:i64,
+}
+impl FileStamp {
+    pub fn of(file:&File)->io::Result<Self>{
+        use std::os::unix::fs::MetadataExt;
+        let m=file.metadata()?;
+        Ok(Self{dev:m.dev(),ino:m.ino(),len:m.len(),mtime:m.mtime(),
+            mtime_ns:m.mtime_nsec(),ctime:m.ctime(),ctime_ns:m.ctime_nsec()})
+    }
+}
+pub fn open_regular(path:&Path)->Result<File,Error>{
+    if !std::fs::symlink_metadata(path)?.is_file(){return Err(Error::Format);}
+    let file=std::fs::OpenOptions::new().read(true)
+        .custom_flags(0o400000 | 0o4000).open(path)?;
+    if !file.metadata()?.is_file(){return Err(Error::Format);}
+    Ok(file)
+}
+
 impl WavDecoder {
     pub fn open(path:&Path,ticket:Ticket)->Result<Self,Error> {
-        // Refuse special files before opening, then recheck opened file.
-        if !std::fs::symlink_metadata(path)?.is_file(){return Err(Error::Format);}
-        // O_NOFOLLOW | O_NONBLOCK: fail on final-component symlink and
-        // never block opening a FIFO substituted between check and open.
-        let mut file=std::fs::OpenOptions::new().read(true)
-            .custom_flags(0o400000 | 0o4000).open(path)?;
+        Self::open_checked(path,ticket,None)
+    }
+    pub fn open_checked(path:&Path,ticket:Ticket,stamp:Option<FileStamp>)->Result<Self,Error> {
+        let mut file=open_regular(path)?;
         let format=inspect(&mut file)?;
+        if let Some(expected)=stamp {
+            if FileStamp::of(&file)?!=expected {return Err(Error::ChangedSource);}
+        }
         let mut child=Command::new("ffmpeg").args(args(format.channels)?)
             .stdin(Stdio::from(file)).stdout(Stdio::piped())
             .stderr(Stdio::null()).spawn()?;

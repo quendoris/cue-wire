@@ -9,6 +9,8 @@ pub mod voice_wav;
 pub mod voice;
 pub mod engine;
 pub mod normalization;
+pub mod stream;
+pub mod pcm_stream;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gain(f32);

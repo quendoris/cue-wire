@@ -5,7 +5,8 @@ Inside the existing marked scope: install per-session Lua handles.
 Outside the scope: release those handles even after scope SIGKILL.
 Every dispatcher is tied to the systemd InvocationID, not a reusable
 socket name. No keyboard events, keycodes from input, or audio are read.
-Hyprland 0.56.2 reports Lua handlers as __lua with opaque registry IDs.
+Hyprland 0.56 reports __lua, 0.57 reports HL.Dispatcher(exec_cmd).
+Both expose opaque Lua registry IDs.
 """
 from __future__ import annotations
 
@@ -225,6 +226,12 @@ def marked(rows:list[dict],token:str)->list[dict]:
             if str(row.get("description","")).startswith(prefix)]
 
 
+# v0.56.2 stores "__lua"; v0.57 stores tostring(dispatcher).
+# Both are backed by a numeric Lua reference. Only our exact exec_cmd
+# dispatcher is accepted in the newer representation.
+EXEC_DISPATCHERS=frozenset(("__lua","HL.Dispatcher(exec_cmd)"))
+
+
 def verification(mapping:dict[str,str],token:str,rows:list[dict])->list[str]:
     owned=marked(rows,token)
     problems=[]
@@ -233,14 +240,26 @@ def verification(mapping:dict[str,str],token:str,rows:list[dict])->list[str]:
         problems.append(f"Expected {len(expected)} registrations, found {len(owned)}")
     for action,chord,suffix in expected:
         base,mask,_=split(chord)
-        matches=[b for b in owned if (
-            b.get("description")==description(token,suffix)
-            and b.get("dispatcher")=="__lua"
-            and re.fullmatch(r"[0-9]+",str(b.get("arg","")))
-            and base_of(b)==base and b.get("modmask")==mask
-        )]
-        if len(matches)!=1:
-            problems.append(chord+" not uniquely registered")
+        labelled=[r for r in owned if r.get("description")==description(token,suffix)]
+        if len(labelled)!=1:
+            problems.append(f"{chord}: expected 1 owned label, found {len(labelled)}")
+            continue
+        row=labelled[0]
+        issues=[]
+        if row.get("dispatcher") not in EXEC_DISPATCHERS:
+            issues.append("dispatcher="+repr(row.get("dispatcher"))[:100])
+        if not re.fullmatch(r"[0-9]+",str(row.get("arg",""))):
+            issues.append("invalid Lua reference")
+        if base_of(row)!=base:
+            issues.append("key="+repr(row.get("key"))[:60]+" expected "+base)
+        if row.get("modmask")!=mask:
+            issues.append("mask="+repr(row.get("modmask"))[:40]+f" expected {mask}")
+        if row.get("submap","") not in ("","default"):
+            issues.append("unexpected submap")
+        if row.get("release") or row.get("repeat") or row.get("mouse") or row.get("catch_all"):
+            issues.append("unexpected release/repeat/mouse/catchall flag")
+        if issues:
+            problems.append(chord+": "+", ".join(issues))
     return problems
 
 
@@ -256,7 +275,9 @@ def install(mapping:dict[str,str],token:str)->None:
     lua_eval(render_install(mapping,token,ident))
     errors=verification(mapping,token,bindings())
     if errors:
-        raise HotkeyError("Registration not verified: "+"; ".join(errors))
+        # Keep the failure visible before the outer guardian removes binds.
+        raise HotkeyError("Registration not verified: "+"; ".join(errors[:5])+
+                          (f"; {len(errors)} total issues" if len(errors)>5 else ""))
 
 
 def render_release(token:str,disable_only:bool=False)->str:

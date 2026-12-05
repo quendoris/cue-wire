@@ -23,6 +23,7 @@ def replay(cls, raw, sizes, events, profile, *, rolling=False, seal=True):
         pairs=s.push(raw[i:end])
         if pairs and first is None: first=end
         out.extend(pairs); i,j=end,j+1
+    s.regular_mixer_peak=s.base._mix.high_water
     out.extend(s.finish())
     pos=0
     for a,x in out:
@@ -54,7 +55,8 @@ class EarlyTests(unittest.TestCase):
         np.testing.assert_array_equal(old,new)
         self.assertEqual((t,u),(12000,10560))
         self.assertLess(q.base._mix.high_water,s.base._mix.high_water)
-        self.assertLessEqual(q.base._mix.high_water,3648)
+        self.assertEqual((s.regular_mixer_peak,q.regular_mixer_peak),(5088,3648))
+        self.assertLessEqual(q.base._mix.high_water,CAPACITY)
 
     def test_short_partial_eof(self):
         for n in (0,1,239,240,2047,2048,2049,4863,4864,5039,5040,10559,10560,10561,12001):

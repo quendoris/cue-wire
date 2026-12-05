@@ -11,15 +11,16 @@ BLOCK = 512
 class IncrementalStream:
     """Each STFT, median mask and inverse frame is evaluated once.
 
-    Attack needs no guards; tail uses the M8.5b external frame contract.
+    Attack and C006 HPSS need no guards; tail uses the M8.5b contract.
     Output schedule and finite endpoints match the bounded references.
     """
     def __init__(self, kind):
-        if kind not in ('attack', 'tail'):
+        if kind not in ('attack', 'tail', 'hpss'):
             raise ValueError('unknown spectral kernel')
         self.kind = kind
         self.window, self.hop, self.radius, self.freq_median = (
-            (512, 128, 12, 19) if kind == 'attack' else (2048, 256, 13, 21))
+            (512, 128, 12, 19) if kind == 'attack' else
+            (2048, 256, 9 if kind == 'hpss' else 13, 21))
         self.context = self.window + self.radius*self.hop
         self.win = signal.get_window('hann', self.window).astype(np.float32)
         self.win2 = self.win**2
@@ -28,6 +29,9 @@ class IncrementalStream:
         self.band = (np.clip((f-1000)/1000, 0, 1)**2 if kind == 'attack'
                      else np.clip((f-900)/950, 0, 1)**2)
         self.band *= np.clip(((14000 if kind == 'attack' else 13000)-f)/2000, 0, 1)
+        if kind == 'hpss':
+            self.band = np.clip((f-650)/800, 0, 1)**2
+            self.band *= np.clip((13500-f)/2000, 0, 1)
         self._samples = np.empty(0, np.float32)
         self._origin = 0
         self._frames = {}
@@ -72,8 +76,14 @@ class IncrementalStream:
         amp = np.stack([self._frames[self._reflect(i, n)][1]
                         for i in range(j-self.radius, j+self.radius+1)], axis=1)
         harmonic = np.median(amp, axis=1)
-        ratio = perc**2/(perc**2+harmonic**2+1e-13)
-        if self.kind == 'attack':
+        if self.kind == 'hpss':
+            # Preserve C006 multiplication and denominator evaluation order.
+            perc_energy = perc*perc
+            harm_energy = harmonic*harmonic
+            ratio = perc_energy/(perc_energy+harm_energy+1e-13)
+        else:
+            ratio = perc**2/(perc**2+harmonic**2+1e-13)
+        if self.kind in ('attack', 'hpss'):
             soft = ratio*self.band
         else:
             pitch, confidence, voice = self._guards.pop(j)
@@ -144,7 +154,7 @@ class IncrementalStream:
             g = _guards(guards, self._ceil(end)-first)
             self._guards.update((first+i, row.copy()) for i,row in enumerate(g))
         elif guards is not None:
-            raise ValueError('attack has no guards')
+            raise ValueError('this kernel has no guards')
         self.high_water_guards = max(self.high_water_guards, len(self._guards))
         self._samples = np.concatenate((self._samples, x))
         self.high_water_samples = max(self.high_water_samples, len(self._samples))
@@ -160,7 +170,7 @@ class IncrementalStream:
             self._guards[self._ceil(self.received)] = _guards(terminal_guard, 1)[0].copy()
             self.high_water_guards = max(self.high_water_guards, len(self._guards))
         elif terminal_guard is not None:
-            raise ValueError('attack has no guards')
+            raise ValueError('this kernel has no guards')
         output = self._drain(eof=True)
         self._samples = self._acc = self._norm = np.empty(0, np.float32)
         self._frames.clear()

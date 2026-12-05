@@ -329,8 +329,18 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
         return cuewire_tui.run_demo(no_motion=no_motion,mono=mono,
                                     live=True,managed=True)
     finally:
-        if child is not None:stop_engine(child)
-        os.close(logfd)
+        try:
+            if child is not None:stop_engine(child)
+        finally:
+            os.close(logfd)
+            if (pcm and child is not None and child.poll() is not None
+                    and child.returncode!=0 and scope_active() and scope_marked()):
+                # A Rust panic/abort can bypass Drop. On an abnormal
+                # PCM exit, kill the marked scope (including ourselves)
+                # so the surviving foreground guardian can clean binds.
+                sys.stderr.flush()
+                command(["systemctl","--user","kill","--kill-whom=cgroup",
+                         "--signal=SIGKILL",SCOPE],timeout=2.0)
 
 
 def run_with_hotkeys(args:list[str])->int:

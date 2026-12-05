@@ -45,7 +45,7 @@ handles[#handles + 1] = hl.bind(
 )
 
 -- A single emergency shortcut kills only the independently MARKED
--- transient cgroup. This has no killall/pkill, shell redirection,
+-- transient cgroup. No process-name-wide termination, shell redirection,
 -- compositor configuration mutation or autostart.
 handles[#handles + 1] = hl.bind(
     "SUPER + C",

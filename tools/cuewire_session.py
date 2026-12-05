@@ -233,9 +233,9 @@ def refuse_existing()->None:
         raise SessionError("CueWire socket already exists; never hijack or delete it")
 
 
-def wait_live(child:subprocess.Popen, mic:str,monitor:str)->None:
+def wait_live(child:subprocess.Popen, mic:str,monitor:str,timeout:float=7.0)->None:
     import cuewire_tui_live as live
-    end=time.monotonic()+7.0
+    end=time.monotonic()+timeout
     while time.monotonic()<end:
         if child.poll() is not None:
             raise SessionError("CueWire engine exited during startup")
@@ -245,7 +245,7 @@ def wait_live(child:subprocess.Popen, mic:str,monitor:str)->None:
                 raise SessionError("Connected engine identity differs from requested devices")
             return
         time.sleep(.12)
-    raise SessionError("CueWire engine did not become ready within 7 seconds")
+    raise SessionError(f"CueWire engine did not become ready within {timeout:g} seconds")
 
 
 def stop_engine(child:subprocess.Popen)->None:
@@ -277,14 +277,16 @@ def stop_engine(child:subprocess.Popen)->None:
 
 
 def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
-               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False)->int:
+               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False)->int:
     """Start supervisor and TUI IN THE SAME verified transient cgroup."""
     if not scope_active() or not scope_marked():
         raise SessionError("Refusing direct unscoped internal run")
     refuse_socket=socket_path()
     if refuse_socket.exists() or refuse_socket.is_symlink():
         raise SessionError("Existing CueWire socket at session start")
-    command_line=[str(BIN),"run-pcm" if pcm else "run","--mic",mic,"--monitor",monitor,
+    if normalize and not pcm:
+        raise SessionError("Normalization requires PCM mode")
+    command_line=[str(BIN),"run-pcm-normalized" if normalize else "run-pcm" if pcm else "run","--mic",mic,"--monitor",monitor,
                   "--latency-ms",str(latency_ms)]
     for cue in cues:command_line.extend(["--cue",cue])
     # An anonymous Linux memfd captures startup errors only, with
@@ -292,11 +294,16 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
     logfd=os.memfd_create("cuewire-session-diagnostics",0)
     child=None
     try:
+        if normalize:
+            print("[cuewire] Measuring assigned tracks before audio startup; Super+C cancels",flush=True)
         child=subprocess.Popen(
             command_line,stdin=subprocess.DEVNULL,
             stdout=logfd,stderr=logfd)
         try:
-            wait_live(child,mic,monitor)
+            if normalize:
+                wait_live(child,mic,monitor,timeout=1900.0)
+            else:
+                wait_live(child,mic,monitor)
         except SessionError:
             os.lseek(logfd,0,os.SEEK_SET)
             detail=os.read(logfd,4096).decode("utf-8","replace")
@@ -431,10 +438,13 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--hotkeys",action="store_true",help="explicit temporary global NumPad/keymap and Super+C")
     ap.add_argument("--hotkeys-token",help=argparse.SUPPRESS)
     ap.add_argument("--pcm",action="store_true",help="experimental M8 PCM transport; requires managed hotkeys and workspace")
+    ap.add_argument("--normalize",action="store_true",help="measure configured tracks and use fixed per-track gain; requires PCM")
     ap.add_argument("--replace-profile",action="store_true",
                     help="allow explicit overwrite only together with --configure")
     a=ap.parse_args(argv)
     try:
+        if a.normalize and not a.pcm:
+            raise SessionError("--normalize requires --pcm")
         if a.pcm and not (a.workspace and ((a.run and a.hotkeys) or (a.inside_scope and a.hotkeys_token))):
             raise SessionError("--pcm requires --run --workspace --hotkeys")
         if a.hotkeys and not a.run:
@@ -477,6 +487,8 @@ def main(argv:list[str]|None=None)->int:
                 raise SessionError("No cues configured; use --configure --cue N=/absolute/audio.wav")
             mic,monitor=resolve_nodes(a.mic,a.monitor)
             if a.pcm:
+                if a.normalize:
+                    return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,normalize=True)
                 return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True)
             if a.workspace:
                 return run_inside(mic,monitor,cues,a.latency_ms,
@@ -497,6 +509,7 @@ def main(argv:list[str]|None=None)->int:
         if a.mono:args.append("--mono")
         if a.workspace:args.append("--workspace")
         if a.pcm:args.append("--pcm")
+        if a.normalize:args.append("--normalize")
         # Entire engine + TUI belong to the same emergency cgroup.
         # The invoker stays outside and does not modify other processes.
         if a.hotkeys:

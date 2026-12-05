@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from voice_m89_playout import PlayoutQueue,simulate
-from voice_m89_paced import sample_due_ns
+from voice_m89_paced import sample_due_ns,paced
 
 
 class PlayoutTests(unittest.TestCase):
@@ -56,5 +56,23 @@ class PlayoutTests(unittest.TestCase):
         self.assertEqual((r['wet_blocks'],r['wet_samples']),(3,513))
         for bad in (trace[:1],[(1,512,20000000)],[(0,512,1),(512,1,21000000)]):
             with self.assertRaises(ValueError):simulate(raw,wet,bad)
+
+    def test_paced_observer(self):
+        class Clock:
+            now=0
+            def read(self):return self.now
+            def sleep(self,seconds):self.now+=round(seconds*1e9)
+        class Identity:
+            pos=0
+            def advance(self,end,events):pass
+            def push(self,x):
+                a=self.pos;self.pos+=len(x);return [(a,x.copy())]
+            def finish(self):return []
+        raw=np.arange(513,dtype='<i2');clock=Clock();trace=[]
+        wet,stats=paced(raw,Identity(),[],clock=clock.read,sleep=clock.sleep,
+                        observer=lambda a,n,t:trace.append((a,n,t)))
+        np.testing.assert_array_equal(wet,raw)
+        self.assertEqual(trace,[(0,512,sample_due_ns(512)),(512,1,sample_due_ns(513))])
+        self.assertEqual(simulate(raw,wet,trace)['dry_blocks'],0)
 
 if __name__=='__main__':unittest.main()

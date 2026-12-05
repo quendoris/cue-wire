@@ -300,7 +300,8 @@ int main(int argc,char **argv)
         pw_properties_new(PW_KEY_MEDIA_TYPE,"Audio",PW_KEY_MEDIA_CATEGORY,"Capture",
             PW_KEY_MEDIA_ROLE,"Communication",PW_KEY_NODE_NAME,"cuewire-m90-probe",
             PW_KEY_TARGET_OBJECT,argv[1],PW_KEY_NODE_DONT_RECONNECT,"true",
-            "node.dont-fallback","true",\n            "node.dont-move","true",NULL),&events,&p);
+            "node.dont-fallback","true",
+            "node.dont-move","true",NULL),&events,&p);
     if (!p.stream) { p.failed=true; goto cleanup; }
     uint8_t bytes[512];
     struct spa_pod_builder b=SPA_POD_BUILDER_INIT(bytes,sizeof(bytes));

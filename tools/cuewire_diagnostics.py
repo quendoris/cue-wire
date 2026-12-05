@@ -71,3 +71,63 @@ def wave(canvas:ui.Canvas,x:int,y:int,width:int,height:int,
             alpha=.40+.35*center+.20*(dx/max(1,width-1))
             fg=ui.blend(bg,color,alpha)
             canvas.cell(px,py,chr(0x2800+bits),fg,bold=False)
+
+
+# M7.7c: a stationary latest-window view. This is an envelope of measured
+# PCM, not a physical standing wave, synthetic oscillator, or spectrum.
+FRAME_FLOOR=-48.0
+OUTPUT_GOLD=(233,211,119)
+
+
+def frame_columns(peaks:tuple[float,...],count:int)->tuple[float,...]:
+    """Map one complete current window to the full width; no scrolling.
+
+    Peak pooling preserves transients when shrinking. When expanding,
+    nearest-bin replication adds no new measured detail.
+    """
+    if count<=0 or not peaks:
+        return ()
+    n=len(peaks)
+    return tuple(max(peaks[x*n//count:max(x*n//count+1,(x+1)*n//count)])
+                 for x in range(count))
+
+
+def frame_extent(value:float,height:int)->int:
+    """Fixed displayed dBFS scale; no per-frame normalization or AGC."""
+    if value<=0 or height<=0:
+        return 0
+    scaled=max(0.,min(1.,(meter.dbfs(value)-FRAME_FLOOR)/(-FRAME_FLOOR)))
+    return min(height,max(0,math.ceil(scaled*height)))
+
+
+def frame_masks(peaks:tuple[float,...],width:int,height:int)->tuple[tuple[int,...],...]:
+    if width<=0 or height<=0:
+        return ()
+    amps=frame_columns(peaks,width*2)
+    if not amps:
+        return tuple((0,)*width for _ in range(height))
+    half=height*2
+    extents=tuple(frame_extent(v,half) for v in amps)
+    return tuple(tuple(
+        sum(DOTS[dx][dy] for dx in range(2) for dy in range(4)
+            if half-extents[x*2+dx]<=4*y+dy<half+extents[x*2+dx])
+        for x in range(width)) for y in range(height))
+
+
+def standing_wave(canvas:ui.Canvas,x:int,y:int,width:int,height:int,
+                  peaks:tuple[float,...])->None:
+    """Draw measured virtual output only, in gold, with a fixed center.
+
+    The foreground tint varies with distance from the center. Dot
+    geometry comes exclusively from the measured bin peaks.
+    """
+    for dy,row in enumerate(frame_masks(peaks,width,height)):
+        for dx,bits in enumerate(row):
+            if not bits:continue
+            px,py=x+dx,y+dy
+            if not (0<=px<canvas.width and 0<=py<canvas.height):continue
+            bg=canvas.cells[py][px].bg
+            center=1-abs((dy+.5)/height*2-1)
+            alpha=.50+.45*center
+            canvas.cell(px,py,chr(0x2800+bits),
+                        ui.blend(bg,OUTPUT_GOLD,alpha),bold=False)

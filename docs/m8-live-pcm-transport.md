@@ -104,3 +104,33 @@ Rust CLI/protocol test, four Python graph/control tests. They have
 been committed but not executed in the assistant environment
 (no Rust compiler or live PipeWire instance). Real latency, stability,
 signal routing, gain isolation and cleanup must be verified on Arch.
+
+
+## M8.3b — bounded transport timing experiment
+
+Operator reports all four gains, NumPad and emergency cleanup working
+(8/10 hardware checks). Local music is audibly intermittent/distorted;
+voice continuity and audio stability are NOT accepted. A gain report
+showed clock=1246208 and underruns=0. The latter counts cue queue
+starvation only, not transport or graph deadline misses.
+
+M8.3b changes only the transport: pw-record/pw-play are exec-launched
+through coreutils stdbuf -i0 -o0, and pipe capacity is requested at
+16384 bytes with an explicitly accepted 8192..16384-byte range. Actual
+capacity is verified by F_GETPIPE_SZ. Failure outside the range refuses
+startup. The capacity is not end-to-end latency. pw-cat 1.6.9 uses
+fread/fwrite in its raw processing path; removing additional stdio
+buffering may reduce burstiness but does not make blocking reads
+deadline-safe or solve independent device clock drift.
+
+No gain/DSP/default changes, new resident process, or silent fallback.
+Repeat the same 25ms run first; then compare a separate 50ms run if
+needed. Use pw-top -b -n 5 while the cue is playing, inspect ERR changes
+and driver QUANT/RATE, not just the cue underrun field. A zero ERR
+counter does not prove PCM fidelity. If stutter remains, prioritize a
+native callback transport with bounded rings and explicit clock/drift
+handling instead of indefinite pipe enlargement.
+
+The Rust command construction regression now covers stdbuf for both
+capture and playback. Physical continuity, latency and cleanup still
+need retesting. This patch has not been compiled on Arch yet.

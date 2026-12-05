@@ -98,10 +98,13 @@ def validate_socket_location(environment: Mapping[str, str] | None = None) -> Pa
 def operator_command(value: str) -> tuple[str, str | None]:
     """Allowlist ensures no command injection and no hidden shell dispatch."""
     command = value.strip()
-    if command in ("status", "stop", "quit"):
+    if command in ("status", "stop", "quit", "gains"):
         return ("remote", command)
     if re.fullmatch(r"(?:play|toggle) [0-9]", command, flags=re.ASCII):
         return ("remote", command)
+    gain = re.fullmatch(r"gain (voice|local|send|master) ([0-9]{1,5})", command, flags=re.ASCII)
+    if gain and int(gain[2]) <= 10000:
+        return ("remote", f"gain {gain[1]} {int(gain[2])}")
     if command in ("help", "?", "research", "exit"):
         return ("local", command)
     raise ConsoleError("Unknown command; use help, status, play 0..9, stop, quit or exit")

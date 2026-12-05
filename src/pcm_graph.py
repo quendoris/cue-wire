@@ -1,13 +1,24 @@
 """Embedded M8.3a graph verifier. Read-only, no PCM, no graph mutations."""
+import ctypes
 import json
+import os
+import signal
 import subprocess
 import sys
 import time
 
 
 def graph():
+    # Single-threaded Linux helper. If this verifier is killed while
+    # pw-dump is running, its child must not survive the verifier.
+    parent=os.getpid()
+    def protect():
+        libc=ctypes.CDLL(None,use_errno=True)
+        if libc.prctl(1,signal.SIGKILL,0,0,0)!=0 or os.getppid()!=parent:
+            os._exit(125)
     r = subprocess.run(["pw-dump"], stdin=subprocess.DEVNULL,
-                       capture_output=True, timeout=.65, check=True)
+                       capture_output=True, timeout=.65, check=True,
+                       preexec_fn=protect)
     if len(r.stdout) > 8 * 1024 * 1024:
         raise ValueError("graph too large")
     return json.loads(r.stdout)

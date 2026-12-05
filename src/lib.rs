@@ -10,7 +10,8 @@ pub const HELP: &str = r#"CueWire 0.1 — foreground PipeWire virtual microphone
 Usage:
   cuewire doctor
   cuewire run --mic NODE --monitor SINK --cue N=FILE [--cue N=FILE ...] [--latency-ms 25]
-  cuewire ctl play N | toggle N | stop | status | quit
+  cuewire run-pcm [same options as run; experimental scoped transport]
+  cuewire ctl play N | toggle N | stop | status | quit | gains | gain voice/local/send/master BASIS_POINTS
 
 Terminal commands: play N, stop, status, quit. Ctrl+C / SIGTERM cleans owned nodes.
 Use exact PipeWire node.name strings. Audio is not captured from system playback.
@@ -29,10 +30,10 @@ pub struct Config {
 }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Action { Help, Doctor, Run(Config), Control(Control) }
+pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u8), Toggle(u8), Stop, Status, Quit, Help }
+pub enum Control { Play(u8), Toggle(u8), Stop, Status, Quit, Help, Gains, Gain(String,u16) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -48,6 +49,13 @@ pub fn valid_node(node:&str)->bool {
 
 pub fn parse_control(parts:&[String])->Result<Control,String> {
     match parts {
+        [s] if s=="gains"=>Ok(Control::Gains),
+        [s,n,v] if s=="gain" && ["voice","local","send","master"].contains(&n.as_str())=>{
+            if v.is_empty() || !v.bytes().all(|x|x.is_ascii_digit()) {return Err("gain needs basis points 0..10000".into());}
+            let value=v.parse::<u16>().map_err(|_|"invalid gain")?;
+            if value>10000 {return Err("gain needs basis points 0..10000".into());}
+            Ok(Control::Gain(n.clone(),value))
+        },
         [s] if s=="stop"=>Ok(Control::Stop),
         [s] if s=="status"=>Ok(Control::Status),
         [s] if s=="quit"=>Ok(Control::Quit),
@@ -67,7 +75,7 @@ pub fn parse(args:&[String])->Result<Action,String>{
         "-h"|"--help"|"help" if tail.is_empty()=>Ok(Action::Help),
         "doctor" if tail.is_empty()=>Ok(Action::Doctor),
         "ctl"=>Ok(Action::Control(parse_control(tail)?)),
-        "run"=>{
+        "run"|"run-pcm"=>{
             let(mut mic,mut monitor)=(None,None);
             let mut cues=BTreeMap::new();
             let mut latency_ms=25;
@@ -107,7 +115,8 @@ pub fn parse(args:&[String])->Result<Action,String>{
                 return Err("device node names allow ASCII alphanumerics, dot, dash and underscore only".into());
             }
             if cues.is_empty(){return Err("run needs at least one --cue N=FILE".into());}
-            Ok(Action::Run(Config{mic,monitor,cues,latency_ms}))
+            let config=Config{mic,monitor,cues,latency_ms};
+            Ok(if cmd=="run-pcm" {Action::RunPcm(config)} else {Action::Run(config)})
         }
         _=>Err("unknown command; see --help".into())
     }

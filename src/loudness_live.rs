@@ -121,6 +121,61 @@ Summary:\n Integrated loudness:\n I: -12.3 LUFS\n Threshold: -22.3 LUFS\n Loudne
         }
     }
     #[test]
+    #[ignore = "requires local FFmpeg and coreutils"]
+    fn real_analyzer_preserves_channel_policy_and_bounds(){
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64,Ordering};
+        static NEXT:AtomicU64=AtomicU64::new(0);
+        struct Temp(std::path::PathBuf);
+        impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
+        fn fixture(rate:u32,ch:u16,amp:f64)->Temp{
+            let p=Temp(std::env::temp_dir().join(format!("cuewire-lufs-{}-{}.wav",
+                std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed))));
+            let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&p.0).unwrap();
+            let frames=rate*2;
+            let bytes=frames*u32::from(ch)*2;
+            f.write_all(b"RIFF").unwrap();
+            f.write_all(&(36+bytes).to_le_bytes()).unwrap();
+            f.write_all(b"WAVEfmt ").unwrap();
+            f.write_all(&16u32.to_le_bytes()).unwrap();
+            f.write_all(&1u16.to_le_bytes()).unwrap();
+            f.write_all(&ch.to_le_bytes()).unwrap();
+            f.write_all(&rate.to_le_bytes()).unwrap();
+            f.write_all(&(rate*u32::from(ch)*2).to_le_bytes()).unwrap();
+            f.write_all(&(ch*2).to_le_bytes()).unwrap();
+            f.write_all(&16u16.to_le_bytes()).unwrap();
+            f.write_all(b"data").unwrap();
+            f.write_all(&bytes.to_le_bytes()).unwrap();
+            for i in 0..frames {
+                let x=(32767.*amp*(std::f64::consts::TAU*1000.*f64::from(i)/f64::from(rate)).sin()).round() as i16;
+                for _ in 0..ch{f.write_all(&x.to_le_bytes()).unwrap();}
+            }
+            p
+        }
+        for (rate,ch) in [(44100,1),(48000,2),(96000,2)]{
+            let a=fixture(rate,ch,0.5);
+            let b=fixture(rate,ch,0.125);
+            let x=analyze(&a.0).unwrap();
+            let y=analyze(&b.0).unwrap();
+            assert_eq!(x.sha256.len(),64);
+            assert_ne!(x.sha256,y.sha256);
+            // These intervals are for external decimal LUFS measurement
+            // and integer sample quantization, not exact framing.
+            let difference=x.measured.integrated_lufs-y.measured.integrated_lufs;
+            assert!((12.0..=12.2).contains(&difference));
+            for t in [&x,&y]{
+                assert_eq!(t.plan.applied_db,t.plan.desired_db);
+                assert!(t.plan.applied_db<=0.);
+                assert!(t.measured.true_peak_dbtp+0.1+t.plan.applied_db<=-3.);
+            }
+            let silence=fixture(rate,ch,0.);
+            assert!(analyze(&silence.0).is_err());
+            let mut file=std::fs::OpenOptions::new().append(true).open(&a.0).unwrap();
+            file.write_all(&[0]).unwrap();
+            assert_ne!(FileStamp::of(&file).unwrap(),x.stamp);
+        }
+    }
+    #[test]
     fn duplicate_measurement_is_not_accepted(){
         assert!(parse_summary(&EXAMPLE.replace("I: -12.3 LUFS","I: -12.3 LUFS\n I: -10 LUFS")).is_err());
     }

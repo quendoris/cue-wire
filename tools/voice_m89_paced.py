@@ -61,7 +61,7 @@ class DeadlineLedger:
                 'eof':stats(self.eof),'deadline_misses':self.missed}
 
 
-def paced(raw,stream,aligned_events,*,chunk=512,clock=time.monotonic_ns,sleep=time.sleep):
+def paced(raw,stream,aligned_events,*,chunk=512,clock=time.monotonic_ns,sleep=time.sleep,observer=None):
     """One foreground caller. No artificial dropped blocks or audio I/O.
 
     aligned_events: sorted (sample anchor, anonymous event) pairs.
@@ -90,6 +90,7 @@ def paced(raw,stream,aligned_events,*,chunk=512,clock=time.monotonic_ns,sleep=ti
             now=clock()
             ledger.observe(a,len(x),now,eof=eof)
             if first is None:first=now-origin
+            if observer is not None:observer(a,len(x),now-origin)
     for i in range(0,len(raw),chunk):
         end=min(i+chunk,len(raw))
         due=origin+sample_due_ns(end)

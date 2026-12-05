@@ -11,15 +11,22 @@ use std::{io::{self,Read,Write},os::fd::AsRawFd,
 
 const GRAPH:&str=include_str!("pcm_graph.py");
 const FRAMES:usize=240;
+// M8.3b: enough bounded transport headroom for bursty pw-cat I/O.
+const PIPE_BYTES:i32=16_384;
+const MIN_PIPE_BYTES:i32=8_192;
 const STALL:Duration=Duration::from_millis(750);
 const GRAPH_PERIOD:Duration=Duration::from_secs(2);
 unsafe extern "C" {fn fcntl(fd:i32,cmd:i32,...)->i32;}
 
 fn pipe_setup(fd:i32)->io::Result<()> {
     // Linux x86_64 F_SETPIPE_SZ/F_GETPIPE_SZ, F_GETFL/F_SETFL.
-    // Actual kernel capacity must not exceed one 4096-byte page.
-    if unsafe{fcntl(fd,1031,4096)}!=4096 {
-        return Err(io::Error::other("cannot bound PCM pipe to 4096 bytes"));
+    // Prefer 16 KiB, permit a smaller existing capacity only within
+    // the explicit experimental range. Never modify system settings.
+    let _=unsafe{fcntl(fd,1031,PIPE_BYTES)};
+    let capacity=unsafe{fcntl(fd,1032)};
+    if !(MIN_PIPE_BYTES..=PIPE_BYTES).contains(&capacity) {
+        return Err(io::Error::other(format!(
+            "PCM pipe capacity {capacity} outside {MIN_PIPE_BYTES}..{PIPE_BYTES} bytes")));
     }
     let flags=unsafe{fcntl(fd,3)};
     if flags<0 || unsafe{fcntl(fd,4,flags|0o4000)}<0 {
@@ -45,7 +52,11 @@ impl Owned {
     }
 }
 fn command(record:bool,target:&str,name:&str,latency:u32,channels:u8)->Command {
-    let mut cmd=Command::new(if record{"pw-record"}else{"pw-play"});
+    // pw-cat raw capture uses fwrite and playback uses fread. Avoid
+    // additional libc stdio batching on the live PCM endpoints.
+    // stdbuf execs the actual tool; there is no resident wrapper.
+    let mut cmd=Command::new("stdbuf");
+    cmd.args(["-i0","-o0",if record{"pw-record"}else{"pw-play"}]);
     let props=format!(r#"{{"node.name":"{name}","node.dont-fallback":true,"node.dont-reconnect":true,"node.dont-move":true,"state.restore-props":false}}"#);
     cmd.args(["--raw","--format=f32","--rate=48000","--volume=1","--quality=10"])
        .arg(format!("--channels={channels}"))
@@ -281,6 +292,11 @@ mod tests{
     fn pipe_specs_are_exact_and_raw(){
         let c=command(false,"123","cuewire.test",25,2);
         let a:Vec<_>=c.get_args().map(|x|x.to_string_lossy().into_owned()).collect();
+        assert_eq!(c.get_program(),"stdbuf");
+        assert_eq!(&a[..3],&["-i0","-o0","pw-play"]);
+        let capture=command(true,"321","cuewire.test.capture",25,1);
+        let ca:Vec<_>=capture.get_args().map(|x|x.to_string_lossy().into_owned()).collect();
+        assert_eq!(&ca[..3],&["-i0","-o0","pw-record"]);
         assert!(a.contains(&"--target=123".into()));
         assert!(a.contains(&"--raw".into()));
         assert!(a.contains(&"--channel-map=stereo".into()));

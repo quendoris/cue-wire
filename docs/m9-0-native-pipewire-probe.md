@@ -95,3 +95,20 @@ Next use the actual metadata to determine whether a reliable mapping
 can be calibrated, then investigate anonymous event acquisition and
 explicit completeness, independent consumer and capture ownership,
 physical test and process-tree termination. Live correction stays off.
+
+## M9.0a correction: explicit registry serial
+
+Operator's first native build ran on PipeWire 1.6.11, but WirePlumber
+reported "defined target not found" before any callback or PCM buffer.
+The screenshot shows the requested ALSA analog input in Sources, ID 59
+at the time of inspection. No native timing evidence obtained.
+Possible default-target following interaction, not established cause:
+https://pipewire.pages.freedesktop.org/wireplumber/daemon/configuration/settings.html
+The probe now accepts a decimal object.serial as well as the existing
+ALSA node.name and requests node.dont-move=true, retaining dont-fallback
+and dont-reconnect. Resolve serial from a fresh registry snapshot by
+exact name and Audio/Source class; never substitute the transient object
+ID, guess a serial, or select another device. Numeric argument itself
+does not prove the object is physical. The new code requires rebuild;
+native execution and revised selftest pending on Arch. No global policy
+changes. Do not mark M9.0a accepted until actual buffer metadata arrives.

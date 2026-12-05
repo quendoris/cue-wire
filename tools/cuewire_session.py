@@ -308,6 +308,20 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
         import cuewire_tui
         # We are in the single emergency-kill cgroup with all engine
         # child processes; TUI stays in THIS foreground process.
+        if pcm:
+            try:
+                return cuewire_tui.run_demo(no_motion=no_motion,mono=mono,
+                                            live=True,managed=True,workspace=True,
+                                            cues=tuple(cues),engine_alive=lambda:child.poll() is None)
+            except RuntimeError:
+                if child.poll() is not None:
+                    end=os.lseek(logfd,0,os.SEEK_END)
+                    os.lseek(logfd,max(0,end-4096),os.SEEK_SET)
+                    detail=os.read(logfd,4096).decode("utf-8","replace")
+                    print("PCM runtime diagnostics: "+"".join(
+                        ch if ch.isprintable() else " " for ch in detail)[-1500:],
+                        file=sys.stderr)
+                raise
         if workspace:
             return cuewire_tui.run_demo(no_motion=no_motion,mono=mono,
                                         live=True,managed=True,workspace=True,

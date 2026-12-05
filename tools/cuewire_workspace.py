@@ -16,6 +16,7 @@ import time
 
 import cuewire_tui as ui
 import cuewire_keymap as keymap
+import cuewire_meters as meter
 
 TABS=("Overview","Devices","Bindings","Library","Mixer")
 GAIN_NAMES=("Voice","Music local","Music send","Master send")
@@ -75,6 +76,8 @@ class Workspace:
             self.folder="Simulated library"
         self.last_press:int|None=None
         self.press_until=0.0
+        self.meters=None
+        self.meter_redraw=0.0
 
     @property
     def live(self)->bool:
@@ -90,7 +93,30 @@ class Workspace:
             self.mapping={}
             self.keymap_error=display(exc)[:120]
 
+    def close_meters(self)->None:
+        if self.meters is not None:
+            owned,self.meters=self.meters,None
+            owned.close()
+
+    def tick(self,now:float)->bool:
+        if self.meters is None:
+            return False
+        try:
+            if not self.model.report.connected:
+                raise meter.MeterError("Engine disconnected")
+            self.meters.pump(now)
+        except (meter.MeterError,OSError) as exc:
+            self.close_meters()
+            self.model.add("METERS STOPPED: "+display(exc)[:72])
+            return True
+        if now-self.meter_redraw>=.1:
+            self.meter_redraw=now
+            return True
+        return False
+
     def switch(self,index:int)->None:
+        if index%len(TABS)!=4:
+            self.close_meters()
         self.tab=index%len(TABS)
         self.scroll=0
         if self.tab==2:
@@ -100,6 +126,26 @@ class Workspace:
         """Handle workspace commands only. Original dock/history remain intact."""
         entered=command.strip()
         m=self.model
+        if entered in ("meters","meters on","meters off"):
+            if entered=="meters off":
+                self.close_meters()
+                m.add("Meters off; no capture subprocesses requested")
+            elif entered=="meters":
+                m.add("meters on | meters off (managed LIVE only; RAM, no files)")
+            elif not self.live or not m.managed or not m.report.connected:
+                m.add("REFUSED: meters need a connected managed LIVE session")
+            elif self.meters is not None:
+                m.add("Meters already active")
+            else:
+                self.switch(4)
+                try:
+                    from cuewire_dynamic_hotkeys import require_inside
+                    require_inside()
+                    self.meters=meter.Meters(m.report.mic,m.report.virtual_source)
+                    m.add("METERS ON: exact physical + virtual source; no audio files")
+                except (RuntimeError,OSError) as exc:
+                    m.add("REFUSED METERS: "+display(exc)[:72])
+            return True
         if entered=="library" or entered.startswith("library "):
             self.switch(3)
             if entered=="library":
@@ -278,6 +324,47 @@ def mixer_geometry(area:ui.Rect)->tuple[int,int,int,int,int,int]:
     return left,lw,right,rw,kw,kh
 
 
+def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
+    """Meter overlay inside Mixer; never invent independent cue levels."""
+    red=(238,105,108)
+    blue=(105,162,244)
+    green=(181,218,146)
+    left=area.x+2
+    width=area.w-4
+    bottom=area.y+area.h-2
+    now=time.monotonic()
+    voice,output=work.meters.current(now)
+    rows=[
+        ("VOICE / RAW INPUT",voice,red),
+        ("MUSIC / SEND (not isolated)",None,blue),
+        ("VIRTUAL MIC / ACTUAL OUTPUT",output,green),
+    ]
+    canvas.write(left,area.y+1,"LIVE METERS / 100ms RMS + sample peak / dBFS",ui.SITE_ACCENT,True,maxlen=width)
+    spacing=3 if area.h>=15 else 2
+    for i,(name,level,color) in enumerate(rows):
+        y=area.y+2+i*spacing
+        if level is None:
+            detail="N/A" if i==1 else "NO FRESH PCM"
+        else:
+            detail=f"RMS {meter.label(level.rms)}  PK {meter.label(level.peak)}"
+            if level.full_scale:
+                detail+=f"  FS {level.full_scale}"
+        canvas.write(left,y,name+"  |  "+detail,color,True,maxlen=width)
+        if level is None:
+            canvas.write(left,y+1,"[ unavailable ]",ui.MUTED,maxlen=width)
+        else:
+            canvas.write(left,y+1,meter.bar(level,width),color,maxlen=width)
+    y=area.y+2+3*spacing
+    if y<=bottom:
+        active=cue_number(work.model)
+        cue="none" if active is None else str(active)
+        canvas.write(left,y,"Cue: "+cue+" | Gain: N/A (engine RAW)",blue,maxlen=width)
+    if y+1<=bottom:
+        canvas.write(left,y+1,"No files / no monitoring playback / no M6 DSP",ui.MUTED,maxlen=width)
+    if y+2<=bottom:
+        canvas.write(left,y+2,"meters off or leave Mixer to stop measurement",ui.MUTED,maxlen=width)
+
+
 def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
     m=work.model
     canvas,geo=ui.paint(m,width,height,seconds)
@@ -306,6 +393,9 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
     canvas.write(area.x+2,area.y," "+TABS[work.tab]+" ",ui.SITE_ACCENT,True)
     if work.tab!=4:
         work.scroll=write_rows(canvas,area,work.rows(),work.scroll)
+        return canvas,geo
+    if work.meters is not None:
+        paint_meters(work,canvas,area)
         return canvas,geo
     left,left_width,right,right_width,key_w,key_h=mixer_geometry(area)
     interior_bottom=area.y+area.h-2
@@ -337,7 +427,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
             canvas.write(left,y,f"{mark}{label:<12} [{bar}] {value}",
                          color,maxlen=left_width)
     hint_y=min(interior_bottom,area.y+3+4*spacing)
-    canvas.write(left,hint_y,"Live gains need engine support" if work.live else
+    canvas.write(left,hint_y,"meters on: live signal view" if work.live else
                  "UP/DOWN select; LEFT/RIGHT +/-5%",ui.MUTED,maxlen=left_width)
     canvas.write(right,area.y+1,"NUMPAD / CUE STATE",ui.SITE_ACCENT,True,maxlen=right_width)
     active=cue_number(m)

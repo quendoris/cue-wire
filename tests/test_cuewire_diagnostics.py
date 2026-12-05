@@ -63,8 +63,8 @@ class DiagnosticsTests(unittest.TestCase):
         work=w.Workspace(model)
         work.switch(5)
         probe=MagicMock()
-        probe.current.return_value=(m.Level(.1,.2,0,1),m.Level(.2,.4,0,1))
-        probe.histories.return_value=((.2,)*300,(.4,)*300)
+        probe.current.return_value=(m.Level(.1,.2,0,1,frame_peaks=(.2,)*100),
+                                    m.Level(.2,.4,0,1,frame_peaks=(.4,)*100))
         work.meters=probe
         for width,height in ((68,23),(80,24),(100,32),(130,42)):
             for focus in ("window","command"):
@@ -76,6 +76,9 @@ class DiagnosticsTests(unittest.TestCase):
                 if geo.adequate:
                     self.assertNotIn("GAIN /",canvas.plain())
                     self.assertIn("MUSIC / SEND",canvas.plain())
+                    self.assertTrue(any(0x2800<ord(c.char)<=0x28ff
+                                        for row in canvas.cells[4:geo.dock.y]
+                                        for c in row))
         work.switch(4)
         probe.close.assert_called_once()
         self.assertIsNone(work.meters)

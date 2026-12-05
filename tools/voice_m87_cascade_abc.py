@@ -18,7 +18,7 @@ SCENES = {
 }
 
 
-def replay(raw,events,offsets,origin,chunk=512):
+def replay(raw,events,offsets,origin,chunk=512,*,profile='standard'):
     if type(chunk) is not int or not 1<=chunk<=512:
         raise ValueError('invalid chunk')
     if set(offsets)!=set(KINDS) or any(type(v) is not int for v in offsets.values()):
@@ -32,7 +32,7 @@ def replay(raw,events,offsets,origin,chunk=512):
         if a<0: raise ValueError('negative calibrated anchor')
         corrected.append((a,{'kind':e['kind'],'t_monotonic_ns':t}))
     corrected.sort(key=lambda z:z[0])
-    s=CascadeStream(origin)
+    s=CascadeStream(origin,profile=profile)
     idx=0; cursor=0; out=np.empty_like(raw)
     def collect(pairs):
         nonlocal cursor

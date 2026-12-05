@@ -91,6 +91,9 @@ fn analyze(path:&Path)->Result<Track,String>{
 pub fn prepare(config:&Config)->Result<Library,String>{
     let mut library=Library::new();
     for (id,path) in &config.cues{
+        if crate::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst){
+            return Err("analysis interrupted".into());
+        }
         let t=analyze(path).map_err(|e|format!("cue {id}: {e}"))?;
         eprintln!("[cuewire] cue {id}: I={:.1} LUFS TP={:.1} dBTP gain={:+.1} dB SHA256={}",
             t.measured.integrated_lufs,t.measured.true_peak_dbtp,t.plan.applied_db,t.sha256);

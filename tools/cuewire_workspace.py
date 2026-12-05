@@ -17,8 +17,9 @@ import time
 import cuewire_tui as ui
 import cuewire_keymap as keymap
 import cuewire_meters as meter
+import cuewire_diagnostics as diag
 
-TABS=("Overview","Devices","Bindings","Library","Mixer")
+TABS=("Overview","Devices","Bindings","Library","Mixer","Diagnostics")
 GAIN_NAMES=("Voice","Music local","Music send","Master send")
 MAX_ENTRIES=512
 
@@ -115,7 +116,7 @@ class Workspace:
         return False
 
     def switch(self,index:int)->None:
-        if index%len(TABS)!=4:
+        if index%len(TABS)!=5:
             self.close_meters()
         self.tab=index%len(TABS)
         self.scroll=0
@@ -137,7 +138,7 @@ class Workspace:
             elif self.meters is not None:
                 m.add("Meters already active")
             else:
-                self.switch(4)
+                self.switch(5)
                 try:
                     from cuewire_dynamic_hotkeys import require_inside
                     require_inside()
@@ -325,44 +326,46 @@ def mixer_geometry(area:ui.Rect)->tuple[int,int,int,int,int,int]:
 
 
 def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
-    """Meter overlay inside Mixer; never invent independent cue levels."""
-    red=(238,105,108)
-    blue=(105,162,244)
-    green=(181,218,146)
+    """Separate read-only diagnostics; no invented signal or controls."""
     left=area.x+2
     width=area.w-4
     bottom=area.y+area.h-2
     now=time.monotonic()
-    voice,output=work.meters.current(now)
+    voice,output=(None,None)
+    vhist,ohist=(),()
+    if work.meters is not None:
+        voice,output=work.meters.current(now)
+        vhist,ohist=work.meters.histories(now)
     rows=[
-        ("VOICE / RAW INPUT",voice,red),
-        ("MUSIC / SEND (not isolated)",None,blue),
-        ("VIRTUAL MIC / ACTUAL OUTPUT",output,green),
+        ("VOICE / RAW INPUT",voice,vhist,(238,105,108)),
+        ("MUSIC / SEND (not isolated)",None,(),(105,162,244)),
+        ("VIRTUAL MIC / ACTUAL OUTPUT",output,ohist,(181,218,146)),
     ]
-    canvas.write(left,area.y+1,"LIVE METERS / 100ms RMS + sample peak / dBFS",ui.SITE_ACCENT,True,maxlen=width)
-    spacing=3 if area.h>=15 else 2
-    for i,(name,level,color) in enumerate(rows):
-        y=area.y+2+i*spacing
+    canvas.write(left,area.y+1,"DIAGNOSTICS / READ ONLY / 6s peak envelope",ui.SITE_ACCENT,True,maxlen=width)
+    # One heading and at least one waveform row per lane at min size.
+    # Reserve a footer line within the panel; never touch the dock.
+    available=max(0,bottom-(area.y+2))
+    lane=max(0,available//3)
+    if lane<2:
+        canvas.write(left,area.y+2,"Expand terminal for diagnostic plots",ui.WARN,maxlen=width)
+        return
+    for i,(name,level,history,color) in enumerate(rows):
+        y=area.y+2+i*lane
         if level is None:
-            detail="N/A" if i==1 else "NO FRESH PCM"
+            detail="N/A" if i==1 else ("OFF" if work.meters is None else "NO FRESH PCM")
         else:
-            detail=f"RMS {meter.label(level.rms)}  PK {meter.label(level.peak)}"
+            detail=f"RMS {meter.label(level.rms)}  PK {meter.label(level.peak)} dBFS"
             if level.full_scale:
-                detail+=f"  FS {level.full_scale}"
+                detail+=f" FS {level.full_scale}"
         canvas.write(left,y,name+"  |  "+detail,color,True,maxlen=width)
+        wave_height=max(1,lane-1)
         if level is None:
-            canvas.write(left,y+1,"[ unavailable ]",ui.MUTED,maxlen=width)
+            canvas.write(left,y+1,"[ unavailable ]" if i==1 else "[ meters off / waiting ]",
+                         ui.MUTED,maxlen=width)
         else:
-            canvas.write(left,y+1,meter.bar(level,width),color,maxlen=width)
-    y=area.y+2+3*spacing
-    if y<=bottom:
-        active=cue_number(work.model)
-        cue="none" if active is None else str(active)
-        canvas.write(left,y,"Cue: "+cue+" | Gain: N/A (engine RAW)",blue,maxlen=width)
-    if y+1<=bottom:
-        canvas.write(left,y+1,"No files / no monitoring playback / no M6 DSP",ui.MUTED,maxlen=width)
-    if y+2<=bottom:
-        canvas.write(left,y+2,"meters off or leave Mixer to stop measurement",ui.MUTED,maxlen=width)
+            diag.wave(canvas,left,y+1,width,wave_height,history,color,work.model.mono)
+    canvas.write(left,bottom,"-6s -> NOW | -60..0 dBFS | meters on/off | no files | normalization OFF",
+                 ui.MUTED,maxlen=width)
 
 
 def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
@@ -372,12 +375,13 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M7.5".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M7.7b".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2
     for i,name in enumerate(TABS):
-        label=("["+name+"]" if i==work.tab else " "+name+" ")
+        short=("Overview","Devices","Bindings","Library","Mixer","Diag")[i] if width<76 else name
+        label=("["+short+"]" if i==work.tab else " "+short+" ")
         canvas.write(x,2,label,ui.SITE_ACCENT if i==work.tab else ui.MUTED,
                      bold=i==work.tab)
         x+=len(label)+1
@@ -391,11 +395,11 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
                                                   seconds if m.motion else 0.0))
     canvas.rect(area,True,fill_alpha=.66)
     canvas.write(area.x+2,area.y," "+TABS[work.tab]+" ",ui.SITE_ACCENT,True)
+    if work.tab==5:
+        paint_meters(work,canvas,area)
+        return canvas,geo
     if work.tab!=4:
         work.scroll=write_rows(canvas,area,work.rows(),work.scroll)
-        return canvas,geo
-    if work.meters is not None:
-        paint_meters(work,canvas,area)
         return canvas,geo
     left,left_width,right,right_width,key_w,key_h=mixer_geometry(area)
     interior_bottom=area.y+area.h-2
@@ -427,7 +431,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
             canvas.write(left,y,f"{mark}{label:<12} [{bar}] {value}",
                          color,maxlen=left_width)
     hint_y=min(interior_bottom,area.y+3+4*spacing)
-    canvas.write(left,hint_y,"meters on: live signal view" if work.live else
+    canvas.write(left,hint_y,"Diagnostics: meters on" if work.live else
                  "UP/DOWN select; LEFT/RIGHT +/-5%",ui.MUTED,maxlen=left_width)
     canvas.write(right,area.y+1,"NUMPAD / CUE STATE",ui.SITE_ACCENT,True,maxlen=right_width)
     active=cue_number(m)

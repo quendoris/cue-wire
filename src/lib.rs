@@ -11,7 +11,8 @@ Usage:
   cuewire doctor
   cuewire run --mic NODE --monitor SINK --cue N=FILE [--cue N=FILE ...] [--latency-ms 25]
   cuewire run-pcm [same options as run; experimental scoped transport]
-  cuewire ctl play N | toggle N | stop | status | quit | gains | gain voice/local/send/master BASIS_POINTS
+  cuewire run-pcm-normalized [same options; explicit pre-session track analysis]
+  cuewire ctl play N | toggle N | stop | status | quit | gains | gain voice/local/send/master BASIS_POINTS | normalization [N]
 
 Terminal commands: play N, stop, status, quit. Ctrl+C / SIGTERM cleans owned nodes.
 Use exact PipeWire node.name strings. Audio is not captured from system playback.
@@ -30,10 +31,10 @@ pub struct Config {
 }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), Control(Control) }
+pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), RunPcmNormalized(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u8), Toggle(u8), Stop, Status, Quit, Help, Gains, Gain(String,u16) }
+pub enum Control { Play(u8), Toggle(u8), Stop, Status, Quit, Help, Gains, Gain(String,u16), Normalization(Option<u8>) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -49,6 +50,12 @@ pub fn valid_node(node:&str)->bool {
 
 pub fn parse_control(parts:&[String])->Result<Control,String> {
     match parts {
+        [s] if s=="normalization"=>Ok(Control::Normalization(None)),
+        [s,n] if s=="normalization"=>{
+            let id=n.parse::<u8>().map_err(|_|"normalization needs slot 0..9")?;
+            if id>9{return Err("normalization needs slot 0..9".into());}
+            Ok(Control::Normalization(Some(id)))
+        },
         [s] if s=="gains"=>Ok(Control::Gains),
         [s,n,v] if s=="gain" && ["voice","local","send","master"].contains(&n.as_str())=>{
             if v.is_empty() || !v.bytes().all(|x|x.is_ascii_digit()) {return Err("gain needs basis points 0..10000".into());}
@@ -75,7 +82,7 @@ pub fn parse(args:&[String])->Result<Action,String>{
         "-h"|"--help"|"help" if tail.is_empty()=>Ok(Action::Help),
         "doctor" if tail.is_empty()=>Ok(Action::Doctor),
         "ctl"=>Ok(Action::Control(parse_control(tail)?)),
-        "run"|"run-pcm"=>{
+        "run"|"run-pcm"|"run-pcm-normalized"=>{
             let(mut mic,mut monitor)=(None,None);
             let mut cues=BTreeMap::new();
             let mut latency_ms=25;
@@ -116,7 +123,11 @@ pub fn parse(args:&[String])->Result<Action,String>{
             }
             if cues.is_empty(){return Err("run needs at least one --cue N=FILE".into());}
             let config=Config{mic,monitor,cues,latency_ms};
-            Ok(if cmd=="run-pcm" {Action::RunPcm(config)} else {Action::Run(config)})
+            Ok(match cmd.as_str(){
+                "run-pcm"=>Action::RunPcm(config),
+                "run-pcm-normalized"=>Action::RunPcmNormalized(config),
+                _=>Action::Run(config),
+            })
         }
         _=>Err("unknown command; see --help".into())
     }
@@ -248,6 +259,13 @@ mod tests{
                         a(&["gain","master","50","quit"])] {
             assert!(parse_control(&invalid).is_err());
         }
+    }
+    #[test] fn normalization_mode_and_query_are_explicit(){
+        assert!(matches!(parse(&a(&["run-pcm-normalized","--mic","a","--monitor","b","--cue","4=x"])),Ok(Action::RunPcmNormalized(_))));
+        assert_eq!(parse_control(&a(&["normalization"])),Ok(Control::Normalization(None)));
+        assert_eq!(parse_control(&a(&["normalization","4"])),Ok(Control::Normalization(Some(4))));
+        assert!(parse_control(&a(&["normalization","10"])).is_err());
+        assert!(parse_control(&a(&["normalization","4","extra"])).is_err());
     }
     #[test] fn rejects_out_of_range_latency(){
         for bad in ["0","4","151","10000","NaN"]{

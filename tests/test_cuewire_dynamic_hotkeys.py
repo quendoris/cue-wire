@@ -103,6 +103,25 @@ class DynamicHotkeysTests(unittest.TestCase):
         changed[0]=dict(changed[0],modmask=0)
         self.assertTrue(h.verification(k.defaults(),TOKEN,changed))
 
+    def test_v057_dispatcher_metadata_and_fail_closed_diagnostics(self):
+        actual=[dict(row,dispatcher="HL.Dispatcher(exec_cmd)") for row in rows()]
+        self.assertEqual(h.verification(k.defaults(),TOKEN,actual),[])
+        for changes,detail in [
+            ({"dispatcher":"HL.Dispatcher(global)"},"dispatcher="),
+            ({"dispatcher":"exec"},"dispatcher="),
+            ({"arg":"arbitrary"},"invalid Lua reference"),
+            ({"key":"wrong"},"key="),
+            ({"modmask":999},"mask="),
+            ({"submap":"other"},"unexpected submap"),
+            ({"repeat":True},"unexpected release/repeat"),
+        ]:
+            with self.subTest(changes=changes):
+                bad=[dict(actual[0],**changes),*actual[1:]]
+                problems=h.verification(k.defaults(),TOKEN,bad)
+                self.assertEqual(len(problems),1)
+                self.assertIn(detail,problems[0])
+        self.assertTrue(h.verification(k.defaults(),TOKEN,actual+[actual[0]]))
+
     def test_install_requires_scope_and_conflict_free_lua(self):
         with patch.object(h,"require_inside",side_effect=h.HotkeyError("outside")), \
              patch.object(h,"lua_eval") as install:

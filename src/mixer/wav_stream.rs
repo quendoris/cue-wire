@@ -4,7 +4,7 @@
 //! written. The caller owns the decoder in the existing session scope.
 use super::{pcm_stream::{self, Decoder, MAX_FEED}, stream::{Stream,Ticket}};
 use std::{fs::File, io::{self,Read,Seek,SeekFrom}, path::Path,
-          process::{Child,ChildStdout,Command,Stdio}, os::fd::AsRawFd};
+          process::{Child,ChildStdout,Command,Stdio}, os::{fd::AsRawFd,unix::fs::OpenOptionsExt}};
 
 #[derive(Debug)]
 pub enum Error {
@@ -115,7 +115,10 @@ impl WavDecoder {
     pub fn open(path:&Path,ticket:Ticket)->Result<Self,Error> {
         // Refuse special files before opening, then recheck opened file.
         if !std::fs::symlink_metadata(path)?.is_file(){return Err(Error::Format);}
-        let mut file=File::open(path)?;
+        // O_NOFOLLOW | O_NONBLOCK: fail on final-component symlink and
+        // never block opening a FIFO substituted between check and open.
+        let mut file=std::fs::OpenOptions::new().read(true)
+            .custom_flags(0o400000 | 0o4000).open(path)?;
         let format=inspect(&mut file)?;
         let mut child=Command::new("ffmpeg").args(args(format.channels)?)
             .stdin(Stdio::from(file)).stdout(Stdio::piped())
@@ -218,6 +221,7 @@ mod tests {
             let mut d=WavDecoder::open(&p.0,t).unwrap();
             let deadline=Instant::now()+Duration::from_secs(5);
             let mut count=0;
+            let mut rendered=Vec::new();
             loop {
                 assert!(Instant::now()<deadline,"decoder stalled");
                 match d.pump(&mut s).unwrap() {
@@ -226,11 +230,27 @@ mod tests {
                     Pump::Backpressure=>{
                         let mut out=[Output::default();MAX_BLOCK];
                         s.render(&[0.;MAX_BLOCK],&mut out).unwrap();
+                        rendered.extend(out);
                     },
                     Pump::Pending=>std::thread::sleep(Duration::from_millis(1)),
                 }
             }
             assert_eq!(count,4800);
+            while s.status().queued>0 {
+                let n=s.status().queued.min(MAX_BLOCK);
+                let mut out=[Output::default();MAX_BLOCK];
+                s.render(&[0.;MAX_BLOCK][..n],&mut out[..n]).unwrap();
+                rendered.extend_from_slice(&out[..n]);
+            }
+            assert_eq!(rendered.len(),4800);
+            assert_eq!(s.status().underruns,0);
+            for x in &rendered[480..4320] {
+                // Tolerance is for the external resampling filter, not
+                // a relaxation of exact PCM framing or queue accounting.
+                assert!((x.local_left-0.1125).abs()<0.00001);
+                let right=if ch==1 {0.1125} else {-0.05625};
+                assert!((x.local_right-right).abs()<0.00001);
+            }
         }
     }
 }

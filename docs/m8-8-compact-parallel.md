@@ -8,7 +8,8 @@ D scenes exact. Ready vs Cached compute 31.954363726079464 s /
 27.489118378027342 s; service p50 7073117 / 6412414 ns, p95
 11782031 / 9245100 ns, p99 18596943 / 10608934 ns, max
 29792540 / 21047441 ns. Over-budget calls 323 / 41 of 4156.
-Simulated final debt 0 for both; cached peak debt 11598547 ns.
+Simulated final debt 0 for both; Ready peak debt 366089716 ns,
+Cached peak debt 11598547 ns (verified from enlarged screenshot).
 First regular output actually returned at input watermark 9728
 (202.667 ms with 512-sample pushes) for both. Cached event bounds
 calls 35434, actual evaluations 223, cache peak 6. No overflow or

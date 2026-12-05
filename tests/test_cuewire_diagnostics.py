@@ -34,6 +34,72 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertGreater(d.extent(.1,20),d.extent(.01,20))
         self.assertEqual(d.extent(2.,20),20)
 
+    def test_current_frame_retains_exact_1ms_peaks(self):
+        samples=array("f",[0.0]*m.WINDOW)
+        for i in range(100):
+            samples[i*m.FRAME_BIN_SAMPLES+47]=-(i+1)/128
+        level=m.measure(samples.tobytes(),3.)
+        self.assertEqual(level.frame_peaks,tuple(i/128 for i in range(1,101)))
+        self.assertEqual(level.envelope,tuple(i/128 for i in range(20,101,20)))
+        self.assertEqual(level.peak,100/128)
+
+    def test_latest_frame_uses_full_width_without_scroll_or_padding(self):
+        self.assertEqual(d.frame_columns((.125,.5,.25,1.),2),(.5,1.))
+        self.assertEqual(d.frame_columns((.125,.5),4),(.125,.125,.5,.5))
+        self.assertEqual(d.frame_columns((),4),())
+        self.assertEqual(d.frame_columns((1.,),0),())
+        self.assertEqual(d.frame_columns((.5,)*100,137),(.5,)*137)
+
+    def test_stationary_frame_geometry_full_scale_and_silence(self):
+        for width,height in ((1,1),(7,3),(60,14),(124,24)):
+            with self.subTest(width=width,height=height):
+                self.assertEqual(d.frame_masks((1.,)*100,width,height),
+                                 ((255,)*width,)*height)
+                self.assertEqual(d.frame_masks((0.,)*100,width,height),
+                                 ((0,)*width,)*height)
+                self.assertEqual(d.frame_masks((),width,height),
+                                 ((0,)*width,)*height)
+                low=d.frame_masks((.03,)*100,width,height)
+                high=d.frame_masks((.8,)*100,width,height)
+                self.assertTrue(all(a&b==a for ra,rb in zip(low,high)
+                                    for a,b in zip(ra,rb)))
+
+    def test_fixed_frame_time_axis_and_local_transient(self):
+        first=d.frame_masks((1.,0.,0.,0.),8,4)
+        last=d.frame_masks((0.,0.,0.,1.),8,4)
+        self.assertTrue(all(row[:2]==(255,255) and row[2:]==(0,)*6
+                            for row in first))
+        self.assertTrue(all(row[:-2]==(0,)*6 and row[-2:]==(255,255)
+                            for row in last))
+
+    def test_standing_wave_only_draws_actual_output_mask_and_preserves_bg(self):
+        canvas=ui.Canvas(40,18,0.)
+        original=[[c.bg for c in row] for row in canvas.cells]
+        d.standing_wave(canvas,3,3,12,10,(.5,)*100)
+        self.assertEqual(original,[[c.bg for c in row] for row in canvas.cells])
+        expected=d.frame_masks((.5,)*100,12,10)
+        for y,row in enumerate(canvas.cells):
+            for x,c in enumerate(row):
+                if 3<=y<13 and 3<=x<15 and expected[y-3][x-3]:
+                    self.assertEqual(c.char,chr(0x2800+expected[y-3][x-3]))
+                    self.assertGreater(c.fg[0],c.fg[2])
+                else:
+                    self.assertFalse(0x2800<ord(c.char)<=0x28ff)
+
+    def test_no_output_never_substitutes_raw_input_or_cue_state(self):
+        model=ui.LiveModel(managed=True)
+        model.report=live.LiveReport(True,"ready",active_cue="Some(4)")
+        work=w.Workspace(model)
+        work.switch(5)
+        probe=MagicMock()
+        probe.current.return_value=(m.Level(.9,1.,0,1,frame_peaks=(1.,)*100),None)
+        work.meters=probe
+        canvas,_=w.paint(work,100,32)
+        self.assertIn("NO FRESH PCM",canvas.plain())
+        self.assertIn("waiting for fresh output PCM",canvas.plain())
+        self.assertFalse(any(0x2800<ord(c.char)<=0x28ff
+                             for row in canvas.cells for c in row))
+
     def test_background_preserved_and_no_pixels_outside_plot(self):
         canvas=ui.Canvas(30,12,0.)
         before=[[c.bg for c in row] for row in canvas.cells]

@@ -326,46 +326,47 @@ def mixer_geometry(area:ui.Rect)->tuple[int,int,int,int,int,int]:
 
 
 def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
-    """Separate read-only diagnostics; no invented signal or controls."""
+    """One measured output envelope; raw input is a reference readout only."""
     left=area.x+2
     width=area.w-4
     bottom=area.y+area.h-2
     now=time.monotonic()
     voice,output=(None,None)
-    vhist,ohist=(),()
     if work.meters is not None:
         voice,output=work.meters.current(now)
-        vhist,ohist=work.meters.histories(now)
-    rows=[
-        ("VOICE / RAW INPUT",voice,vhist,(238,105,108)),
-        ("MUSIC / SEND (not isolated)",None,(),(105,162,244)),
-        ("VIRTUAL MIC / ACTUAL OUTPUT",output,ohist,(181,218,146)),
-    ]
-    canvas.write(left,area.y+1,"DIAGNOSTICS / READ ONLY / 6s peak envelope",ui.SITE_ACCENT,True,maxlen=width)
-    # One heading and at least one waveform row per lane at min size.
-    # Reserve a footer line within the panel; never touch the dock.
-    available=max(0,bottom-(area.y+2))
-    lane=max(0,available//3)
-    if lane<2:
-        canvas.write(left,area.y+2,"Expand terminal for diagnostic plots",ui.WARN,maxlen=width)
-        return
-    for i,(name,level,history,color) in enumerate(rows):
-        y=area.y+2+i*lane
+
+    def detail(level):
         if level is None:
-            detail="N/A" if i==1 else ("OFF" if work.meters is None else "NO FRESH PCM")
+            return "OFF" if work.meters is None else "NO FRESH PCM"
+        result=f"RMS {meter.label(level.rms)}  PK {meter.label(level.peak)} dBFS"
+        if level.full_scale:
+            result+=f" FS {level.full_scale}"
+        return result
+
+    canvas.write(left,area.y+1,"VIRTUAL MIC / ACTUAL OUTPUT  |  "+detail(output),
+                 diag.OUTPUT_GOLD,True,maxlen=width)
+    raw="VOICE / RAW INPUT  |  "+detail(voice)
+    music="MUSIC / SEND (not isolated)  |  N/A"
+    canvas.write(left,area.y+2,raw,(238,105,108),maxlen=width)
+    if width>=len(raw)+len(music)+4:
+        canvas.write(left+width-len(music),area.y+2,music,(105,162,244))
+        top=area.y+3
+    else:
+        canvas.write(left,area.y+3,music,(105,162,244),maxlen=width)
+        top=area.y+4
+    height=max(0,bottom-top)
+    if height>0:
+        if output is not None and output.frame_peaks:
+            diag.standing_wave(canvas,left,top,width,height,output.frame_peaks)
         else:
-            detail=f"RMS {meter.label(level.rms)}  PK {meter.label(level.peak)} dBFS"
-            if level.full_scale:
-                detail+=f" FS {level.full_scale}"
-        canvas.write(left,y,name+"  |  "+detail,color,True,maxlen=width)
-        wave_height=max(1,lane-1)
-        if level is None:
-            canvas.write(left,y+1,"[ unavailable ]" if i==1 else "[ meters off / waiting ]",
-                         ui.MUTED,maxlen=width)
-        else:
-            diag.wave(canvas,left,y+1,width,wave_height,history,color,work.model.mono)
-    canvas.write(left,bottom,"-6s -> NOW | -60..0 dBFS | meters on/off | no files | normalization OFF",
-                 ui.MUTED,maxlen=width)
+            message=("[ meters on to measure output ]" if work.meters is None
+                     else "[ waiting for fresh output PCM ]")
+            canvas.write(left+max(0,(width-len(message))//2),
+                         top+height//2,message,ui.MUTED,maxlen=width)
+    # Never describe the gold envelope as the sum of two separately
+    # measured branches: only the virtual source is actually measured.
+    footer="100ms / fixed -48..0 dBFS | no files | normalization OFF"
+    canvas.write(left,bottom,footer,ui.MUTED,maxlen=width)
 
 
 def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
@@ -375,7 +376,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M7.7b".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M7.7c".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2

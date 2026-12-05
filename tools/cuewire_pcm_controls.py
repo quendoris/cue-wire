@@ -38,4 +38,7 @@ def set_gain(index,target):
     reply=protocol.request(f"gain {name} {target}",timeout_seconds=.5)
     if reply!=f"OK gain {name} target={target}":
         raise protocol.ConsoleError("PCM gain not acknowledged")
-    return read()
+    state=read()
+    if state.targets[index]!=target:
+        raise protocol.ConsoleError("PCM gain target changed before readback")
+    return state

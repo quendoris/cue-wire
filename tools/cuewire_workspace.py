@@ -18,6 +18,8 @@ import cuewire_tui as ui
 import cuewire_keymap as keymap
 import cuewire_meters as meter
 import cuewire_diagnostics as diag
+import cuewire_pcm_controls as pcm
+import cuewire_console as protocol
 
 TABS=("Overview","Devices","Bindings","Library","Mixer","Diagnostics")
 GAIN_NAMES=("Voice","Music local","Music send","Master send")
@@ -79,6 +81,8 @@ class Workspace:
         self.press_until=0.0
         self.meters=None
         self.meter_redraw=0.0
+        self.pcm_gains=None
+        self.last_gain_refresh=-10.0
 
     @property
     def live(self)->bool:
@@ -100,8 +104,17 @@ class Workspace:
             owned.close()
 
     def tick(self,now:float)->bool:
+        changed=False
+        if self.live and self.tab==4 and now-self.last_gain_refresh>=.5:
+            self.last_gain_refresh=now
+            previous=self.pcm_gains
+            try:
+                self.pcm_gains=pcm.read() if self.model.report.connected else None
+            except (protocol.ConsoleError,OSError):
+                self.pcm_gains=None
+            changed=previous!=self.pcm_gains
         if self.meters is None:
-            return False
+            return changed
         try:
             if not self.model.report.connected:
                 raise meter.MeterError("Engine disconnected")
@@ -233,6 +246,15 @@ class Workspace:
                 if not self.live:
                     self.gains[self.gain_row]=max(0,min(100,
                         self.gains[self.gain_row]+(5 if key=="RIGHT" else -5)))
+                elif self.pcm_gains is not None and m.report.connected:
+                    amount=self.pcm_gains.targets[self.gain_row]
+                    target=max(0,min(10000,amount+(500 if key=="RIGHT" else -500)))
+                    try:
+                        self.pcm_gains=pcm.set_gain(self.gain_row,target)
+                        m.add(f"PCM gain target {target/100:g}% acknowledged")
+                    except (protocol.ConsoleError,OSError) as exc:
+                        self.pcm_gains=None
+                        m.add("GAIN NOT VERIFIED: "+display(exc)[:65])
                 else:
                     m.add("Gain control unavailable in the current live engine")
                 return
@@ -376,7 +398,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M7.7c".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M8.3a".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2
@@ -406,34 +428,37 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
     interior_bottom=area.y+area.h-2
     # Distribute the four strips across usable vertical space. Align
     # their baseline with the keypad instead of leaving a large void.
-    canvas.write(left,area.y+1,"GAIN / "+("UNAVAILABLE" if work.live else "DEMO"),
-                 ui.WARN if work.live else ui.SITE_ACCENT,True,maxlen=left_width)
+    available=not work.live or (work.pcm_gains is not None and m.report.connected)
+    canvas.write(left,area.y+1,"GAIN / "+("PCM TARGETS" if available and work.live else "DEMO" if available else "UNAVAILABLE"),
+                 ui.SITE_ACCENT if available else ui.WARN,True,maxlen=left_width)
     strips=area.h>=15
     spacing=max(2,min(5,(area.h-5)//4)) if strips else 1
     for i,label in enumerate(GAIN_NAMES):
         y=area.y+2+i*spacing
         mark=">" if i==work.gain_row else " "
-        amount=work.gains[i]
-        value="N/A" if work.live else f"{amount:3}%"
+        amount=(work.pcm_gains.targets[i]/100 if work.live and available else work.gains[i])
+        value=f"{amount:g}%" if available else "N/A"
         color=ui.SITE_ACCENT if i==work.gain_row else ui.MUTED
         if strips:
             n=max(1,left_width-4)
-            filled=amount*n//100
-            bar="─"*n if work.live else "━"*filled+"─"*(n-filled)
+            filled=int(amount*n//100)
+            bar="─"*n if not available else "━"*filled+"─"*(n-filled)
             canvas.write(left,y,f"{mark} {label}  {value}",color,
                          maxlen=left_width)
             canvas.write(left+2,y+1,bar,
-                         ui.BORDER if work.live else ui.SITE_ACCENT,
+                         ui.SITE_ACCENT if available else ui.BORDER,
                          maxlen=left_width-2)
         else:
             n=max(1,min(8,left_width-20))
-            filled=amount*n//100
-            bar="-"*n if work.live else "#"*filled+"-"*(n-filled)
+            filled=int(amount*n//100)
+            bar="-"*n if not available else "#"*filled+"-"*(n-filled)
             canvas.write(left,y,f"{mark}{label:<12} [{bar}] {value}",
                          color,maxlen=left_width)
     hint_y=min(interior_bottom,area.y+3+4*spacing)
-    canvas.write(left,hint_y,"Diagnostics: meters on" if work.live else
-                 "UP/DOWN select; LEFT/RIGHT +/-5%",ui.MUTED,maxlen=left_width)
+    hint=("UP/DOWN select; LEFT/RIGHT +/-5%" if available else "Diagnostics: meters on")
+    canvas.write(left,hint_y,hint,ui.MUTED,maxlen=left_width)
+    if work.live and available and hint_y+1<=interior_bottom:
+        canvas.write(left,hint_y+1,f"PCM clock {work.pcm_gains.clock} | cue underruns {work.pcm_gains.underruns}",ui.MUTED,maxlen=left_width)
     canvas.write(right,area.y+1,"NUMPAD / CUE STATE",ui.SITE_ACCENT,True,maxlen=right_width)
     active=cue_number(m)
     big=key_w>0

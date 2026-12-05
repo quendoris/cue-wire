@@ -238,6 +238,17 @@ mod tests{
         assert!(parse_control(&a(&["quit","extra"])).is_err());
         assert_eq!(parse_control(&a(&["stop"])),Ok(Control::Stop));
     }
+    #[test] fn pcm_mode_and_gain_protocol_are_explicit(){
+        let Action::RunPcm(c)=parse(&a(&["run-pcm","--mic","a","--monitor","b","--cue","4=x"])).unwrap() else {panic!("expected PCM mode")};
+        assert_eq!(c.latency_ms,25);
+        assert_eq!(parse_control(&a(&["gains"])),Ok(Control::Gains));
+        assert_eq!(parse_control(&a(&["gain","local","5000"])),Ok(Control::Gain("local".into(),5000)));
+        for invalid in [a(&["gain","voice","10001"]),a(&["gain","voice","-1"]),
+                        a(&["gain","os","50"]),a(&["gain","voice","0.5"]),
+                        a(&["gain","master","50","quit"])] {
+            assert!(parse_control(&invalid).is_err());
+        }
+    }
     #[test] fn rejects_out_of_range_latency(){
         for bad in ["0","4","151","10000","NaN"]{
             assert!(parse(&a(&["run","--mic","a","--monitor","b","--cue","1=x","--latency-ms",bad])).is_err());

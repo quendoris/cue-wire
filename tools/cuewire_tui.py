@@ -787,7 +787,7 @@ class TerminalSession:
 
 def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
              managed:bool=False,workspace:bool=False,
-             cues:tuple[str,...]=(),workspace_tab:int=0)->int:
+             cues:tuple[str,...]=(),workspace_tab:int=0,engine_alive=None)->int:
     if managed and not live:
         raise ValueError("Managed UI requires real authenticated live backend")
     state=LiveModel(motion=not no_motion,mono=mono,
@@ -817,6 +817,8 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
     try:
         with TerminalSession():
             while not state.terminated:
+                if engine_alive is not None and not engine_alive():
+                    raise RuntimeError("Managed PCM engine exited; closing UI")
                 now=time.monotonic()
                 # The workspace's NumPad reflects the real server state,
                 # including global hotkeys, without observing keyboard events.

@@ -277,14 +277,14 @@ def stop_engine(child:subprocess.Popen)->None:
 
 
 def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
-               no_motion:bool,mono:bool,workspace:bool=False)->int:
+               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False)->int:
     """Start supervisor and TUI IN THE SAME verified transient cgroup."""
     if not scope_active() or not scope_marked():
         raise SessionError("Refusing direct unscoped internal run")
     refuse_socket=socket_path()
     if refuse_socket.exists() or refuse_socket.is_symlink():
         raise SessionError("Existing CueWire socket at session start")
-    command_line=[str(BIN),"run","--mic",mic,"--monitor",monitor,
+    command_line=[str(BIN),"run-pcm" if pcm else "run","--mic",mic,"--monitor",monitor,
                   "--latency-ms",str(latency_ms)]
     for cue in cues:command_line.extend(["--cue",cue])
     # An anonymous Linux memfd captures startup errors only, with
@@ -406,10 +406,13 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--workspace",action="store_true",help="opt-in M7.5 tabbed workspace")
     ap.add_argument("--hotkeys",action="store_true",help="explicit temporary global NumPad/keymap and Super+C")
     ap.add_argument("--hotkeys-token",help=argparse.SUPPRESS)
+    ap.add_argument("--pcm",action="store_true",help="experimental M8 PCM transport; requires managed hotkeys and workspace")
     ap.add_argument("--replace-profile",action="store_true",
                     help="allow explicit overwrite only together with --configure")
     a=ap.parse_args(argv)
     try:
+        if a.pcm and not (a.workspace and ((a.run and a.hotkeys) or (a.inside_scope and a.hotkeys_token))):
+            raise SessionError("--pcm requires --run --workspace --hotkeys")
         if a.hotkeys and not a.run:
             raise SessionError("--hotkeys requires --run")
         if a.hotkeys_token and not a.inside_scope:
@@ -449,6 +452,8 @@ def main(argv:list[str]|None=None)->int:
             if not cues:
                 raise SessionError("No cues configured; use --configure --cue N=/absolute/audio.wav")
             mic,monitor=resolve_nodes(a.mic,a.monitor)
+            if a.pcm:
+                return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True)
             if a.workspace:
                 return run_inside(mic,monitor,cues,a.latency_ms,
                                   a.no_motion,a.mono,workspace=True)
@@ -467,6 +472,7 @@ def main(argv:list[str]|None=None)->int:
         if a.no_motion:args.append("--no-motion")
         if a.mono:args.append("--mono")
         if a.workspace:args.append("--workspace")
+        if a.pcm:args.append("--pcm")
         # Entire engine + TUI belong to the same emergency cgroup.
         # The invoker stays outside and does not modify other processes.
         if a.hotkeys:

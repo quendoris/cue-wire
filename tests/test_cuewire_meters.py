@@ -1,6 +1,5 @@
 """Synthetic PCM and workspace metering tests; no hardware or recordings."""
 from array import array
-from collections import deque
 import math
 from pathlib import Path
 import sys
@@ -93,7 +92,6 @@ class MeterTests(unittest.TestCase):
         tap.child=MagicMock()
         tap.child.poll.return_value=None
         tap.pending=bytearray()
-        tap.history=deque(maxlen=m.HISTORY_BINS)
         tap.level=None
         raw=pcm([.25]*m.WINDOW)
         with patch.object(m.os,"read",side_effect=[raw[:31],raw[31:],BlockingIOError()]):
@@ -119,8 +117,8 @@ class MeterTests(unittest.TestCase):
         work=w.Workspace(model)
         work.switch(5)
         probe=MagicMock()
-        probe.current.return_value=(m.Level(.1,.2,0,1),m.Level(.2,.4,0,1))
-        probe.histories.return_value=((.2,)*30,(.4,)*30)
+        probe.current.return_value=(m.Level(.1,.2,0,1,frame_peaks=(.2,)*100),
+                                    m.Level(.2,.4,0,1,frame_peaks=(.4,)*100))
         work.meters=probe
         original,geo=ui.paint(model,100,32)
         rendered,newgeo=w.paint(work,100,32)

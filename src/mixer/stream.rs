@@ -168,8 +168,13 @@ impl Stream {
         let Some(frame)=self.queue.pop_front() else {
             if c.eof {
                 self.cue=None;
-                self.last=None;
-                return Self::silence();
+                // Late EOF can arrive just after the queue's final frame
+                // was rendered. Fade that last sample rather than making
+                // an abrupt cut. This is not an underrun.
+                if let Some((sample,gain))=self.last.take() {
+                    self.tail=Some(Tail{sample,gain,remaining:FADE});
+                }
+                return self.next_tail().unwrap_or_else(Self::silence);
             }
             // Starvation: count once, preserve the mic clock, fade the last
             // music sample to zero, then wait for a new prefill.
@@ -317,6 +322,20 @@ mod tests {
         assert!(x[..99].iter().any(|x|x.local_left>0.));
         assert_eq!(x[99].local_left,0.);
         assert_eq!(x[100].virtual_mic,0.125);
+        assert_eq!(s.status().state,State::Idle);
+        assert_eq!(s.status().underruns,0);
+    }
+    #[test]
+    fn late_eof_fades_without_counting_underrun() {
+        let mut s=stream();
+        let t=s.start(2,TrackGain::UNITY).unwrap();
+        s.push(t,&vec![tone();PREFILL]).unwrap();
+        assert_eq!(render(&mut s,PREFILL).last().unwrap().local_left,0.25);
+        s.finish(t).unwrap();
+        let tail=render(&mut s,FADE);
+        assert!(tail[0].local_left>0.24);
+        assert_eq!(tail[FADE-1].local_left,0.);
+        assert!(tail.iter().all(|x|x.voice_send_pre==0.125));
         assert_eq!(s.status().state,State::Idle);
         assert_eq!(s.status().underruns,0);
     }

@@ -26,7 +26,7 @@ class WorkspaceTests(unittest.TestCase):
                 model.command="status" if focus=="command" else ""
                 work=w.Workspace(model)
                 original,geometry=ui.paint(model,width,height)
-                for tab in range(5):
+                for tab in range(len(w.TABS)):
                     with self.subTest(size=(width,height),focus=focus,tab=tab):
                         work.switch(tab)
                         new,geo=w.paint(work,width,height)
@@ -68,6 +68,8 @@ class WorkspaceTests(unittest.TestCase):
         work.handle("TAB")
         self.assertEqual(m.focus,"window")
         self.assertEqual(work.tab,4)
+        work.handle("TAB")
+        self.assertEqual(work.tab,5)
         work.handle("TAB")
         self.assertEqual(work.tab,0)
 

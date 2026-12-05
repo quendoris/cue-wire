@@ -5,6 +5,8 @@ from voice_m85_incremental_stream import IncrementalStream
 
 ATTACK_GAIN = .75
 TAIL_GAIN = .50
+STRONG_ATTACK_GAIN = 1.125
+STRONG_TAIL_GAIN = .75
 TAP_CAP = 8192
 RESIDUAL_CAP = 6400
 SAFE_PCM = 32112
@@ -65,7 +67,12 @@ class CascadeStream:
     Caller supplies calibrated anchors and completeness via advance.
     Internal error requires discarding instance. No device access.
     """
-    def __init__(self, origin_ns):
+    def __init__(self, origin_ns, *, profile="standard"):
+        if profile not in ("standard", "strong"):
+            raise ValueError("unknown cascade profile")
+        self.profile = profile
+        self._attack_gain, self._tail_gain = ((ATTACK_GAIN, TAIL_GAIN) if profile == "standard"
+                                               else (STRONG_ATTACK_GAIN, STRONG_TAIL_GAIN))
         self.base=_BaseTap(origin_ns)
         self.attack=IncrementalStream('attack')
         self.tail=IncrementalStream('tail')
@@ -93,7 +100,7 @@ class CascadeStream:
             pcm,w=self._queue.pop(a); r=self._attacks.pop(a)
             if r.shape!=pcm.shape or t.shape!=pcm.shape:
                 raise RuntimeError('residual length mismatch')
-            y=np.rint(pcm.astype(float)-32768.*(w*(ATTACK_GAIN*r+TAIL_GAIN*t)))
+            y=np.rint(pcm.astype(float)-32768.*(w*(self._attack_gain*r+self._tail_gain*t)))
             ok=(w>0)&np.isfinite(y)&(y>=-32768)&(y<=32767)
             result=pcm.copy(); result[ok]=y[ok].astype('<i2')
             self.overflow_bypassed+=int(np.count_nonzero((w>0)&~ok))

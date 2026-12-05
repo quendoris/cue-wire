@@ -889,9 +889,9 @@ def main(argv:Iterable[str]|None=None)->int:
                         help="no truecolor, retain compact window navigation")
     parser.add_argument("--workspace",action="store_true",
                         help="opt-in M7.5 tabbed workspace")
-    parser.add_argument("--workspace-tab",choices=("Overview","Devices","Bindings","Library","Mixer"),default="Overview")
+    parser.add_argument("--workspace-tab",choices=("Overview","Devices","Bindings","Library","Mixer","Diagnostics"),default="Overview")
     a=parser.parse_args(argv)
-    tab_index=("Overview","Devices","Bindings","Library","Mixer").index(a.workspace_tab)
+    tab_index=("Overview","Devices","Bindings","Library","Mixer","Diagnostics").index(a.workspace_tab)
     if a.snapshot:
         state=Model(motion=False)
         if a.workspace:

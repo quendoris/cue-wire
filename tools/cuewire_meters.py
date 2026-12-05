@@ -8,6 +8,7 @@ Independent music-send and processed voice are NOT available in v0.1.
 from __future__ import annotations
 
 from array import array
+from collections import deque
 from dataclasses import dataclass
 import math
 import json
@@ -22,6 +23,8 @@ WINDOW=4800
 BLOCK_BYTES=WINDOW*4
 STALE_S=.75
 MAX_READ=BLOCK_BYTES*4
+ENVELOPE_SAMPLES=960 # 20ms at 48kHz
+HISTORY_BINS=300 # six seconds of received PCM, scalar peaks only
 NAME=re.compile(r"[A-Za-z0-9._-]{1,160}\Z")
 
 
@@ -35,6 +38,7 @@ class Level:
     peak:float
     full_scale:int
     received:float
+    envelope:tuple[float,...]=()
 
 
 def dbfs(value:float)->float:
@@ -52,6 +56,8 @@ def measure(raw:bytes,now:float)->Level:
         math.sqrt(math.fsum(x*x for x in samples)/WINDOW),
         max(abs(x) for x in samples),
         sum(abs(x)>=1.0 for x in samples),now,
+        tuple(max(abs(x) for x in samples[i:i+ENVELOPE_SAMPLES])
+              for i in range(0,WINDOW,ENVELOPE_SAMPLES)),
     )
 
 
@@ -123,6 +129,7 @@ class Tap:
         self.serial=serial
         self.name=name
         self.pending=bytearray()
+        self.history=deque(maxlen=HISTORY_BINS)
         self.level:Level|None=None
         self.child=None
         try:
@@ -152,7 +159,10 @@ class Tap:
         while len(self.pending)>=BLOCK_BYTES:
             raw=bytes(self.pending[:BLOCK_BYTES])
             del self.pending[:BLOCK_BYTES]
+            if self.level is not None and now-self.level.received>STALE_S:
+                self.history.clear()
             self.level=measure(raw,now)
+            self.history.extend(self.level.envelope)
             changed=True
         return changed
 
@@ -164,6 +174,7 @@ class Tap:
     def close(self)->None:
         self.level=None
         self.pending.clear()
+        self.history.clear()
         child=self.child
         self.child=None
         if child is not None:
@@ -218,6 +229,12 @@ class Meters:
         if len(self.taps)!=2:
             return None,None
         return self.taps[0].current(now),self.taps[1].current(now)
+
+    def histories(self,now:float)->tuple[tuple[float,...],tuple[float,...]]:
+        if len(self.taps)!=2:
+            return (),()
+        return tuple(tuple(t.history) if t.current(now) is not None else ()
+                     for t in self.taps)
 
     def close(self)->None:
         taps,self.taps=self.taps,[]

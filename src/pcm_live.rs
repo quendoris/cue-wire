@@ -1,6 +1,7 @@
 //! M8.3a experimental pipe transport. One capture clock, two bounded
 //! output pipes, no raw microphone loopback and no independent cue players.
 //! Not a native real-time PipeWire callback; fail closed on stalled I/O.
+use crate::loudness_live;
 use cuewire::{Config,mix_name,mixer::{
     engine::{Gain,Gains,Output,TrackGain},stream::{Stream,MAX_BLOCK},
     wav_stream::{WavDecoder,Pump},
@@ -144,6 +145,7 @@ pub struct Pcm {
     local:ChildStdin,
     stream:Stream,
     decoder:Option<WavDecoder>,
+    normalization:Option<loudness_live::Library>,
     block:Block,
     graph_args:Vec<String>,
     check:Option<Owned>,
@@ -155,7 +157,7 @@ pub struct Pcm {
 }
 
 impl Pcm {
-    pub fn new(config:&Config,pid:u32)->Result<Self,String>{
+    pub fn new(config:&Config,pid:u32,normalization:Option<loudness_live::Library>)->Result<Self,String>{
         if cfg!(not(target_endian="little")) || !cfg!(target_os="linux"){
             return Err("M8 transport requires little-endian Linux".into());
         }
@@ -177,15 +179,22 @@ impl Pcm {
         if !result.status.success(){return Err(format!("PCM graph check: {}",String::from_utf8_lossy(&result.stderr)));}
         let now=Instant::now();
         Ok(Self{capture_child,send_child,local_child,input,send,local,
-            stream:Stream::new(Gains::default()),decoder:None,block:Block::new(),
+            stream:Stream::new(Gains::default()),decoder:None,normalization,block:Block::new(),
             graph_args:names,check:None,check_started:now,last_check:now,
             last_input:now,last_send:now,last_local:now})
     }
     pub fn active(&self)->Option<u8>{self.stream.status().slot}
     pub fn play(&mut self,id:u8,path:&std::path::Path)->Result<(),String>{
         self.stop();
-        let t=self.stream.start(id,TrackGain::UNITY).map_err(err)?;
-        match WavDecoder::open(path,t){
+        let (gain,stamp)=match self.normalization.as_ref(){
+            None=>(TrackGain::UNITY,None),
+            Some(library)=>{
+                let track=library.get(&id).ok_or("missing analyzed track; restart normalized session")?;
+                (track.plan.gain,Some(track.stamp))
+            }
+        };
+        let t=self.stream.start(id,gain).map_err(err)?;
+        match WavDecoder::open_checked(path,t,stamp){
             Ok(d)=>{self.decoder=Some(d);Ok(())},
             Err(e)=>{self.stream.stop();Err(err(e))}
         }
@@ -198,6 +207,20 @@ impl Pcm {
             "send"=>g.music_send=v,"master"=>g.master_send=v,
             _=>return Err("unknown gain".into())}
         self.stream.set_gains(g);Ok(())
+    }
+    pub fn normalization(&self,slot:Option<u8>)->String{
+        let Some(library)=self.normalization.as_ref() else {
+            return "OK normalization=off mode=pcm".into();
+        };
+        match slot.or(self.active()){
+            None=>format!("OK normalization=on tracks={} target=-20.0LUFS",library.len()),
+            Some(id)=>match library.get(&id){
+                Some(t)=>format!("OK normalization=on slot={id} I={:.1}LUFS TP={:.1}dBTP gain={:+.2}dB boost_limited={} peak_limited={} sha256={}",
+                    t.measured.integrated_lufs,t.measured.true_peak_dbtp,t.plan.applied_db,
+                    t.plan.boost_limited,t.plan.peak_limited,t.sha256),
+                None=>format!("ERROR cue {id} is not analyzed"),
+            }
+        }
     }
     pub fn gains(&self)->String{
         let g=self.stream.requested();let e=self.stream.effective();

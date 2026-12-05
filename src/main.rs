@@ -1,5 +1,6 @@
 //! One foreground owner of all CueWire PipeWire nodes and cue players.
 mod pcm_live;
+mod loudness_live;
 use cuewire::{
     bridge_command, cue_command, mix_name, parse, parse_control,
     socket_path, source_name, voice_command, Action, CommandSpec, Config, Control, HELP
@@ -126,7 +127,7 @@ impl Drop for Supervisor {
 }
 
 impl Supervisor {
-    fn new(config: Config, pcm:bool) -> Result<Self, String> {
+    fn new(config: Config, pcm:bool, library:Option<loudness_live::Library>) -> Result<Self, String> {
         verify_files(&config)?;
         for cmd in ["pw-loopback", "pw-play", "pw-dump"] {
             if !check_tool(cmd) {
@@ -154,7 +155,7 @@ impl Supervisor {
         };
         owner.wait_for_graph(Duration::from_secs(4))?;
         if pcm {
-            owner.pcm=Some(pcm_live::Pcm::new(&owner.config,pid)?);
+            owner.pcm=Some(pcm_live::Pcm::new(&owner.config,pid,library)?);
         } else {
             let voice=spawn(&voice_command(&owner.config,pid))
                 .map_err(|e|format!("cannot launch physical microphone route: {e}"))?;
@@ -267,6 +268,7 @@ impl Supervisor {
                     source_name(self.pid),self.config.monitor,self.active_cue()
                 ),false
             ),
+            Control::Normalization(slot)=>(self.pcm.as_ref().map_or_else(||"OK normalization=off mode=raw".into(),|p|p.normalization(slot)),false),
             Control::Gains=>(self.pcm.as_ref().map_or_else(||"ERROR PCM gains unavailable in RAW".into(),|p|p.gains()),false),
             Control::Gain(name,value)=>{
                 let result=match self.pcm.as_mut(){Some(p)=>p.gain(&name,value),None=>Err("PCM gains unavailable in RAW".into())};
@@ -337,7 +339,7 @@ fn start_terminal(tx:mpsc::Sender<Event>){
     });
 }
 
-fn run(config:Config,pcm:bool)->Result<(),String>{
+fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
     if pcm && !fs::read_to_string("/proc/self/cgroup").map_err(|e|e.to_string())?.lines().any(|l|l.ends_with("/cuewire-hotkeys.scope")) {
         return Err("experimental PCM requires managed CueWire scope".into());
     }
@@ -346,12 +348,14 @@ fn run(config:Config,pcm:bool)->Result<(),String>{
     if path.exists() {
         return Err(format!("socket {} already exists; a CueWire instance or stale socket may be present. Never delete an active socket automatically.",path.display()));
     }
+    let library=if normalize {Some(loudness_live::prepare(&config)?)} else {None};
+    if INTERRUPTED.load(Ordering::SeqCst){return Err("interrupted before audio startup".into());}
     let listener=UnixListener::bind(&path).map_err(|e|format!("control socket bind failed: {e}"))?;
     let _socket=SocketGuard(path.clone());
     fs::set_permissions(&path,fs::Permissions::from_mode(0o600))
         .map_err(|e|format!("cannot secure control socket: {e}"))?;
     listener.set_nonblocking(true).map_err(|e|e.to_string())?;
-    let mut manager=Supervisor::new(config,pcm)?;
+    let mut manager=Supervisor::new(config,pcm,library)?;
     let (tx,rx)=mpsc::channel::<Event>();
     let alive=Arc::new(AtomicBool::new(true));
     let worker_alive=Arc::clone(&alive);
@@ -369,7 +373,7 @@ fn run(config:Config,pcm:bool)->Result<(),String>{
     while !ended && !INTERRUPTED.load(Ordering::SeqCst){
         if let Err(e)=manager.poll(){runtime_error=Some(e);break;}
         for message in [rx.try_recv().ok(),in_rx.try_recv().ok()].into_iter().flatten(){
-            let quiet=matches!(message.command,Control::Status|Control::Gains);
+            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Normalization(_));
             let (response,quit)=manager.apply(message.command);
             if let Some(answer)=message.answer {let _=answer.send(response.clone());}
             if !quiet {println!("[cuewire] {response}");}
@@ -395,7 +399,8 @@ fn ctl(action:Control)->Result<(),String>{
         Control::Quit=>"quit".into(),
         Control::Help=>"help".into(),
         Control::Gains=>"gains".into(),
-        Control::Gain(name,value)=>format!("gain {name} {value}")
+        Control::Gain(name,value)=>format!("gain {name} {value}"),
+        Control::Normalization(slot)=>slot.map_or_else(||"normalization".into(),|n|format!("normalization {n}"))
     };
     writeln!(s,"{cmd}").map_err(|e|e.to_string())?;
     let mut answer=String::new();
@@ -410,8 +415,9 @@ fn main(){
     let result=match parse(&args){
         Ok(Action::Help)=>{print!("{HELP}");Ok(())},
         Ok(Action::Doctor)=>doctor(),
-        Ok(Action::Run(config))=>run(config,false),
-        Ok(Action::RunPcm(config))=>run(config,true),
+        Ok(Action::Run(config))=>run(config,false,false),
+        Ok(Action::RunPcm(config))=>run(config,true,false),
+        Ok(Action::RunPcmNormalized(config))=>run(config,true,true),
         Ok(Action::Control(action))=>ctl(action),
         Err(e)=>Err(e)
     };

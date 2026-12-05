@@ -12,6 +12,24 @@
 #include <limits.h>
 #include <time.h>
 
+/* Accept explicit ALSA node names or decimal object.serial (not object.id).
+ * Numeric selection is validated against the live source registry by the
+ * operator/launcher before execution; no automatic default selection.
+ */
+static bool valid_target(const char *s)
+{
+    if (strncmp(s,"alsa_input.",11)==0 && s[11]) return true;
+    if (*s<'1' || *s>'9') return false;
+    uint64_t v=0;
+    for (; *s; s++) {
+        if (*s<'0' || *s>'9') return false;
+        unsigned digit=(unsigned)(*s-'0');
+        if (v>(UINT64_MAX-digit)/10) return false;
+        v=v*10+digit;
+    }
+    return true;
+}
+
 struct range { uint64_t count; int64_t min, max; };
 static void add(struct range *r, int64_t x)
 {
@@ -92,6 +110,15 @@ static void graph_observe(struct stats *s, int64_t before, int64_t after,
 #include <assert.h>
 int main(void)
 {
+    assert(valid_target("alsa_input.pci-0000_00_1f.3.analog-stereo"));
+    assert(valid_target("123"));
+    assert(valid_target("18446744073709551615"));
+    assert(!valid_target("18446744073709551616"));
+    assert(!valid_target("alsa_input."));
+    assert(!valid_target("0"));
+    assert(!valid_target("-1"));
+    assert(!valid_target("12 "));
+    assert(!valid_target("alsa_output.test"));
     struct stats s={0};
     pts_observe(&s,480,true,true,false,1000000000,1010000000);
     pts_observe(&s,480,true,true,false,1010000000,1020000000);
@@ -248,8 +275,8 @@ static void print_range(const char *key,const struct range *r)
 
 int main(int argc,char **argv)
 {
-    if (argc!=3 || strncmp(argv[1],"alsa_input.",11)!=0 || !argv[1][11]) {
-        fprintf(stderr,"usage: %s alsa_input.NODE_NAME seconds(5..60)\n",argv[0]);
+    if (argc!=3 || !valid_target(argv[1])) {
+        fprintf(stderr,"usage: %s alsa_input.NODE_NAME|OBJECT_SERIAL seconds(5..60)\n",argv[0]);
         return 2;
     }
     char *end=NULL;
@@ -273,7 +300,7 @@ int main(int argc,char **argv)
         pw_properties_new(PW_KEY_MEDIA_TYPE,"Audio",PW_KEY_MEDIA_CATEGORY,"Capture",
             PW_KEY_MEDIA_ROLE,"Communication",PW_KEY_NODE_NAME,"cuewire-m90-probe",
             PW_KEY_TARGET_OBJECT,argv[1],PW_KEY_NODE_DONT_RECONNECT,"true",
-            "node.dont-fallback","true",NULL),&events,&p);
+            "node.dont-fallback","true",\n            "node.dont-move","true",NULL),&events,&p);
     if (!p.stream) { p.failed=true; goto cleanup; }
     uint8_t bytes[512];
     struct spa_pod_builder b=SPA_POD_BUILDER_INIT(bytes,sizeof(bytes));

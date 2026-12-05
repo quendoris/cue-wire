@@ -826,6 +826,8 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                         and now-state.last_refresh>=poll_interval):
                     state.refresh()
                     last_frame=0.0
+                if work is not None and work.tick(now):
+                    last_frame=0.0
                 w,h=shutil.get_terminal_size((100,32))
                 if (w,h)!=last_size:
                     sys.stdout.write("\x1b[2J")
@@ -861,8 +863,12 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
     except KeyboardInterrupt:
         return 130
     finally:
-        for sig,previous in prior.items():
-            signal.signal(sig,previous)
+        try:
+            if work is not None:
+                work.close_meters()
+        finally:
+            for sig,previous in prior.items():
+                signal.signal(sig,previous)
     return 0
 
 

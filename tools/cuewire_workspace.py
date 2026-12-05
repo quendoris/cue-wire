@@ -387,7 +387,7 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
                          top+height//2,message,ui.MUTED,maxlen=width)
     # Never describe the gold envelope as the sum of two separately
     # measured branches: only the virtual source is actually measured.
-    footer="100ms / fixed -48..0 dBFS | no files | normalization OFF"
+    footer="100ms / fixed -48..0 dBFS | no files | "+("normalization: query normalization" if work.live else "normalization OFF")
     canvas.write(left,bottom,footer,ui.MUTED,maxlen=width)
 
 
@@ -398,7 +398,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M8.3a".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M8.4a".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2

@@ -1,4 +1,7 @@
 import unittest
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import numpy as np
 from voice_m89_paced import DeadlineLedger, sample_due_ns, wait_until, paced
 from voice_m88_compact import CompactStream

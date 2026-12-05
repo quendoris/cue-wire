@@ -1,4 +1,5 @@
 //! One foreground owner of all CueWire PipeWire nodes and cue players.
+mod pcm_live;
 use cuewire::{
     bridge_command, cue_command, mix_name, parse, parse_control,
     socket_path, source_name, voice_command, Action, CommandSpec, Config, Control, HELP
@@ -109,11 +110,13 @@ struct Supervisor {
     voice: Option<Child>,
     cue_players: Vec<Child>,
     cue_active: Option<u8>,
+    pcm: Option<pcm_live::Pcm>,
 }
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
         self.stop_cue();
+        self.pcm=None;
         if let Some(child)=self.voice.as_mut() {
             stop_child(child);
         }
@@ -123,7 +126,7 @@ impl Drop for Supervisor {
 }
 
 impl Supervisor {
-    fn new(config: Config) -> Result<Self, String> {
+    fn new(config: Config, pcm:bool) -> Result<Self, String> {
         verify_files(&config)?;
         for cmd in ["pw-loopback", "pw-play", "pw-dump"] {
             if !check_tool(cmd) {
@@ -147,12 +150,16 @@ impl Supervisor {
         let bridge=spawn(&bridge_command(pid,config.latency_ms))
             .map_err(|e|format!("cannot launch pw-loopback bridge: {e}"))?;
         let mut owner=Self{
-            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None
+            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,pcm:None
         };
         owner.wait_for_graph(Duration::from_secs(4))?;
-        let voice=spawn(&voice_command(&owner.config,pid))
-            .map_err(|e|format!("cannot launch physical microphone route: {e}"))?;
-        owner.voice=Some(voice);
+        if pcm {
+            owner.pcm=Some(pcm_live::Pcm::new(&owner.config,pid)?);
+        } else {
+            let voice=spawn(&voice_command(&owner.config,pid))
+                .map_err(|e|format!("cannot launch physical microphone route: {e}"))?;
+            owner.voice=Some(voice);
+        }
         // Bridge and voice are owned; they cannot outlive this foreground process.
         Ok(owner)
     }
@@ -176,6 +183,7 @@ impl Supervisor {
     }
 
     fn stop_cue(&mut self){
+        if let Some(p)=self.pcm.as_mut(){p.stop();}
         for player in &mut self.cue_players {
             stop_child(player);
         }
@@ -188,6 +196,10 @@ impl Supervisor {
             .ok_or_else(||format!("cue {id} is not configured"))?
             .clone();
         if !file.exists(){return Err(format!("cue {id}: source file disappeared"));}
+        if let Some(p)=self.pcm.as_mut(){
+            p.play(id,&file)?;
+            return Ok(format!("playing cue {id} through single PCM stream"));
+        }
         self.stop_cue();
         // Exactly targeted PipeWire routes: one copy into the virtual mic
         // mix input, another copy into the user's explicit monitor sink.
@@ -204,10 +216,14 @@ impl Supervisor {
         Ok(format!("playing cue {id} into virtual mic and monitor"))
     }
 
+    fn active_cue(&self)->Option<u8>{
+        match self.pcm.as_ref(){Some(p)=>p.active(),None=>self.cue_active}
+    }
     fn poll(&mut self)->Result<(), String>{
         if let Some(status)=self.bridge.try_wait().map_err(|e|e.to_string())? {
             return Err(format!("virtual microphone node exited: {status}"));
         }
+        if let Some(p)=self.pcm.as_mut(){return p.poll();}
         if let Some(voice)=self.voice.as_mut() {
             if let Some(status)=voice.try_wait().map_err(|e|e.to_string())? {
                 return Err(format!("physical microphone stream exited: {status}"));
@@ -230,7 +246,7 @@ impl Supervisor {
                 Err(e)=>(format!("ERROR {e}"),false)
             },
             Control::Toggle(n)=>{
-                if self.cue_active==Some(n){
+                if self.active_cue()==Some(n){
                     self.stop_cue();
                     (format!("OK cue {n} stopped by toggle"),false)
                 }else{
@@ -248,9 +264,14 @@ impl Supervisor {
                 format!(
                     "OK mic={} input={} virtual_source={} monitor={} active_cue={:?}",
                     self.config.mic,mix_name(self.pid),
-                    source_name(self.pid),self.config.monitor,self.cue_active
+                    source_name(self.pid),self.config.monitor,self.active_cue()
                 ),false
             ),
+            Control::Gains=>(self.pcm.as_ref().map_or_else(||"ERROR PCM gains unavailable in RAW".into(),|p|p.gains()),false),
+            Control::Gain(name,value)=>{
+                let result=match self.pcm.as_mut(){Some(p)=>p.gain(&name,value),None=>Err("PCM gains unavailable in RAW".into())};
+                (match result{Ok(())=>format!("OK gain {name} target={value}"),Err(e)=>format!("ERROR {e}")},false)
+            },
             Control::Quit=>("OK shutting down".into(),true),
             Control::Help=>(
                 "OK commands: play 0..9 | toggle 0..9 | stop | status | quit".into(),false
@@ -316,7 +337,10 @@ fn start_terminal(tx:mpsc::Sender<Event>){
     });
 }
 
-fn run(config:Config)->Result<(),String>{
+fn run(config:Config,pcm:bool)->Result<(),String>{
+    if pcm && !fs::read_to_string("/proc/self/cgroup").map_err(|e|e.to_string())?.lines().any(|l|l.ends_with("/cuewire-hotkeys.scope")) {
+        return Err("experimental PCM requires managed CueWire scope".into());
+    }
     register_signals();
     let path=socket_path()?;
     if path.exists() {
@@ -327,7 +351,7 @@ fn run(config:Config)->Result<(),String>{
     fs::set_permissions(&path,fs::Permissions::from_mode(0o600))
         .map_err(|e|format!("cannot secure control socket: {e}"))?;
     listener.set_nonblocking(true).map_err(|e|e.to_string())?;
-    let mut manager=Supervisor::new(config)?;
+    let mut manager=Supervisor::new(config,pcm)?;
     let (tx,rx)=mpsc::channel::<Event>();
     let alive=Arc::new(AtomicBool::new(true));
     let worker_alive=Arc::clone(&alive);
@@ -345,12 +369,13 @@ fn run(config:Config)->Result<(),String>{
     while !ended && !INTERRUPTED.load(Ordering::SeqCst){
         if let Err(e)=manager.poll(){runtime_error=Some(e);break;}
         for message in [rx.try_recv().ok(),in_rx.try_recv().ok()].into_iter().flatten(){
+            let quiet=matches!(message.command,Control::Status|Control::Gains);
             let (response,quit)=manager.apply(message.command);
             if let Some(answer)=message.answer {let _=answer.send(response.clone());}
-            println!("[cuewire] {response}");
+            if !quiet {println!("[cuewire] {response}");}
             if quit {ended=true;}
         }
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(if pcm {1} else {25}));
     }
     alive.store(false,Ordering::SeqCst);
     let _=server.join();
@@ -368,7 +393,9 @@ fn ctl(action:Control)->Result<(),String>{
         Control::Stop=>"stop".into(),
         Control::Status=>"status".into(),
         Control::Quit=>"quit".into(),
-        Control::Help=>"help".into()
+        Control::Help=>"help".into(),
+        Control::Gains=>"gains".into(),
+        Control::Gain(name,value)=>format!("gain {name} {value}")
     };
     writeln!(s,"{cmd}").map_err(|e|e.to_string())?;
     let mut answer=String::new();
@@ -383,7 +410,8 @@ fn main(){
     let result=match parse(&args){
         Ok(Action::Help)=>{print!("{HELP}");Ok(())},
         Ok(Action::Doctor)=>doctor(),
-        Ok(Action::Run(config))=>run(config),
+        Ok(Action::Run(config))=>run(config,false),
+        Ok(Action::RunPcm(config))=>run(config,true),
         Ok(Action::Control(action))=>ctl(action),
         Err(e)=>Err(e)
     };

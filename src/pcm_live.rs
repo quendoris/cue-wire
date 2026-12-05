@@ -1,0 +1,289 @@
+//! M8.3a experimental pipe transport. One capture clock, two bounded
+//! output pipes, no raw microphone loopback and no independent cue players.
+//! Not a native real-time PipeWire callback; fail closed on stalled I/O.
+use cuewire::{Config,mix_name,mixer::{
+    engine::{Gain,Gains,Output,TrackGain},stream::{Stream,MAX_BLOCK},
+    wav_stream::{WavDecoder,Pump},
+}};
+use std::{io::{self,Read,Write},os::fd::AsRawFd,
+    process::{Child,ChildStdin,ChildStdout,Command,Stdio},
+    time::{Duration,Instant}};
+
+const GRAPH:&str=include_str!("pcm_graph.py");
+const FRAMES:usize=240;
+const STALL:Duration=Duration::from_millis(750);
+const GRAPH_PERIOD:Duration=Duration::from_secs(2);
+unsafe extern "C" {fn fcntl(fd:i32,cmd:i32,...)->i32;}
+
+fn pipe_setup(fd:i32)->io::Result<()> {
+    // Linux x86_64 F_SETPIPE_SZ/F_GETPIPE_SZ, F_GETFL/F_SETFL.
+    // Actual kernel capacity must not exceed one 4096-byte page.
+    if unsafe{fcntl(fd,1031,4096)}!=4096 {
+        return Err(io::Error::other("cannot bound PCM pipe to 4096 bytes"));
+    }
+    let flags=unsafe{fcntl(fd,3)};
+    if flags<0 || unsafe{fcntl(fd,4,flags|0o4000)}<0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+fn err(e:impl std::fmt::Debug)->String {format!("{e:?}")}
+
+struct Owned(Child);
+impl Drop for Owned {
+    fn drop(&mut self){
+        if !matches!(self.0.try_wait(),Ok(Some(_))) {
+            let _=self.0.kill();let _=self.0.wait();
+        }
+    }
+}
+impl Owned {
+    fn running(&mut self)->Result<(),String>{
+        match self.0.try_wait().map_err(err)? {
+            None=>Ok(()),Some(s)=>Err(format!("PCM transport exited: {s}"))
+        }
+    }
+}
+fn command(record:bool,target:&str,name:&str,latency:u32,channels:u8)->Command {
+    let mut cmd=Command::new(if record{"pw-record"}else{"pw-play"});
+    let props=format!(r#"{{"node.name":"{name}","node.dont-fallback":true,"node.dont-reconnect":true,"node.dont-move":true,"state.restore-props":false}}"#);
+    cmd.args(["--raw","--format=f32","--rate=48000","--volume=1","--quality=10"])
+       .arg(format!("--channels={channels}"))
+       .arg(if channels==1{"--channel-map=mono"}else{"--channel-map=stereo"})
+       .arg(format!("--latency={latency}ms")).arg(format!("--target={target}"))
+       .arg(format!("--properties={props}")).arg("-")
+       .stderr(Stdio::null());
+    cmd
+}
+fn capture(target:&str,name:&str,latency:u32)->Result<(Owned,ChildStdout),String>{
+    let mut child=Owned(command(true,target,name,latency,1)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(err)?);
+    let pipe=child.0.stdout.take().ok_or("missing capture pipe")?;
+    pipe_setup(pipe.as_raw_fd()).map_err(err)?;
+    Ok((child,pipe))
+}
+fn playback(target:&str,name:&str,latency:u32,channels:u8)->Result<(Owned,ChildStdin),String>{
+    let mut child=Owned(command(false,target,name,latency,channels)
+        .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(err)?);
+    let pipe=child.0.stdin.take().ok_or("missing playback pipe")?;
+    pipe_setup(pipe.as_raw_fd()).map_err(err)?;
+    Ok((child,pipe))
+}
+fn graph_command(mode:&str,args:&[String])->Command {
+    let mut cmd=Command::new("python3");
+    cmd.args(["-c",GRAPH,mode]).args(args).stdin(Stdio::null());
+    cmd
+}
+fn transient(e:&io::Error)->bool{
+    matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted)
+}
+fn flush(pipe:&mut impl Write,bytes:&[u8],offset:&mut usize)->io::Result<bool>{
+    if *offset==bytes.len(){return Ok(false);}
+    match pipe.write(&bytes[*offset..]){
+        Ok(0)=>Err(io::Error::new(io::ErrorKind::WriteZero,"PCM write zero")),
+        Ok(n)=>{*offset+=n;Ok(true)},
+        Err(e) if transient(&e)=>Ok(false),
+        Err(e)=>Err(e),
+    }
+}
+
+struct Block {
+    capture:[u8;FRAMES*4],
+    used:usize,
+    send:[u8;FRAMES*4],
+    local:[u8;FRAMES*8],
+    send_offset:usize,
+    local_offset:usize,
+    frames:usize,
+}
+impl Block {
+    fn new()->Self{Self{capture:[0;FRAMES*4],used:0,send:[0;FRAMES*4],
+        local:[0;FRAMES*8],send_offset:0,local_offset:0,frames:0}}
+    fn pending(&self)->bool {
+        self.send_offset<self.frames*4 || self.local_offset<self.frames*8
+    }
+    fn encode(&mut self,stream:&mut Stream)->Result<(),String>{
+        if self.pending(){return Err("pending PCM block".into());}
+        let n=self.used/4;
+        if n==0{return Ok(());}
+        let mut voice=[0.;FRAMES];
+        let mut out=[Output::default();FRAMES];
+        for (i,x) in voice[..n].iter_mut().enumerate(){
+            *x=f32::from_le_bytes(self.capture[i*4..i*4+4].try_into().unwrap());
+        }
+        stream.render(&voice[..n],&mut out[..n]).map_err(err)?;
+        for (i,x) in out[..n].iter().enumerate(){
+            self.send[i*4..i*4+4].copy_from_slice(&x.virtual_mic.to_le_bytes());
+            self.local[i*8..i*8+4].copy_from_slice(&x.local_left.to_le_bytes());
+            self.local[i*8+4..i*8+8].copy_from_slice(&x.local_right.to_le_bytes());
+        }
+        self.capture.copy_within(n*4..self.used,0);
+        self.used-=n*4;
+        self.frames=n;self.send_offset=0;self.local_offset=0;
+        Ok(())
+    }
+}
+
+pub struct Pcm {
+    capture_child:Owned,
+    send_child:Owned,
+    local_child:Owned,
+    input:ChildStdout,
+    send:ChildStdin,
+    local:ChildStdin,
+    stream:Stream,
+    decoder:Option<WavDecoder>,
+    block:Block,
+    graph_args:Vec<String>,
+    check:Option<Owned>,
+    check_started:Instant,
+    last_check:Instant,
+    last_input:Instant,
+    last_send:Instant,
+    last_local:Instant,
+}
+
+impl Pcm {
+    pub fn new(config:&Config,pid:u32)->Result<Self,String>{
+        if cfg!(not(target_endian="little")) || !cfg!(target_os="linux"){
+            return Err("M8 transport requires little-endian Linux".into());
+        }
+        let mut names=vec![config.mic.clone(),mix_name(pid),config.monitor.clone(),
+            format!("cuewire.pcm.capture.{pid}"),format!("cuewire.pcm.send.{pid}"),
+            format!("cuewire.pcm.local.{pid}")];
+        let result=graph_command("resolve",&names[..3]).output().map_err(err)?;
+        if !result.status.success(){return Err(format!("PCM target resolve: {}",String::from_utf8_lossy(&result.stderr)));}
+        let raw=String::from_utf8(result.stdout).map_err(err)?;
+        let serials:Vec<_>=raw.split_whitespace().map(str::to_string).collect();
+        if serials.len()!=3 || serials.iter().any(|s|s.is_empty()||!s.bytes().all(|b|b.is_ascii_digit())){
+            return Err("invalid PCM target serials".into());
+        }
+        let (capture_child,input)=capture(&serials[0],&names[3],config.latency_ms)?;
+        let (send_child,send)=playback(&serials[1],&names[4],config.latency_ms,1)?;
+        let (local_child,local)=playback(&serials[2],&names[5],config.latency_ms,2)?;
+        names.extend(serials);
+        let result=graph_command("startup",&names).output().map_err(err)?;
+        if !result.status.success(){return Err(format!("PCM graph check: {}",String::from_utf8_lossy(&result.stderr)));}
+        let now=Instant::now();
+        Ok(Self{capture_child,send_child,local_child,input,send,local,
+            stream:Stream::new(Gains::default()),decoder:None,block:Block::new(),
+            graph_args:names,check:None,check_started:now,last_check:now,
+            last_input:now,last_send:now,last_local:now})
+    }
+    pub fn active(&self)->Option<u8>{self.stream.status().slot}
+    pub fn play(&mut self,id:u8,path:&std::path::Path)->Result<(),String>{
+        self.stop();
+        let t=self.stream.start(id,TrackGain::UNITY).map_err(err)?;
+        match WavDecoder::open(path,t){
+            Ok(d)=>{self.decoder=Some(d);Ok(())},
+            Err(e)=>{self.stream.stop();Err(err(e))}
+        }
+    }
+    pub fn stop(&mut self){self.decoder=None;self.stream.stop();}
+    pub fn gain(&mut self,name:&str,value:u16)->Result<(),String>{
+        let mut g=self.stream.requested();
+        let v=Gain::new(value).map_err(err)?;
+        match name{"voice"=>g.voice=v,"local"=>g.music_local=v,
+            "send"=>g.music_send=v,"master"=>g.master_send=v,
+            _=>return Err("unknown gain".into())}
+        self.stream.set_gains(g);Ok(())
+    }
+    pub fn gains(&self)->String{
+        let g=self.stream.requested();let e=self.stream.effective();
+        format!("OK pcm=experimental voice={} local={} send={} master={} effective={:.6},{:.6},{:.6},{:.6} clock={} underruns={}",
+            g.voice.basis_points(),g.music_local.basis_points(),g.music_send.basis_points(),
+            g.master_send.basis_points(),e[0],e[1],e[2],e[3],
+            self.stream.status().clock,self.stream.status().underruns)
+    }
+    pub fn poll(&mut self)->Result<(),String>{
+        self.capture_child.running()?;self.send_child.running()?;self.local_child.running()?;
+        let now=Instant::now();
+        if let Some(check)=self.check.as_mut(){
+            match check.0.try_wait().map_err(err)?{
+                Some(s) if s.success()=>{self.check=None;self.last_check=now;},
+                Some(_)=>return Err("PCM graph changed; stopped".into()),
+                None if now-self.check_started>Duration::from_secs(1)=>return Err("PCM graph verification timeout".into()),
+                None=>{},
+            }
+        }else if now-self.last_check>=GRAPH_PERIOD{
+            self.check=Some(Owned(graph_command("check",&self.graph_args)
+                .stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(err)?));
+            self.check_started=now;
+        }
+        // Refill at most four bounded reads per poll. Backpressure
+        // never lets the decoder overwrite pending music.
+        for _ in 0..4{
+            let Some(d)=self.decoder.as_mut() else{break;};
+            match d.pump(&mut self.stream){
+                Ok(Pump::Finished)=>{self.decoder=None;break;},
+                Ok(Pump::Pending|Pump::Backpressure)=>break,
+                Ok(Pump::Frames(_))=>{},
+                Err(e)=>{self.stop();eprintln!("[cuewire] cue decoder failed: {e:?}");break;}
+            }
+        }
+        // Do not advance the source clock until both outputs accepted
+        // the previous block. A slow sink stops the experiment rather
+        // than growing an application queue or silently dropping samples.
+        for _ in 0..8{
+            let b=&mut self.block;
+            if flush(&mut self.send,&b.send[..b.frames*4],&mut b.send_offset).map_err(err)?{
+                self.last_send=now;
+            }
+            if flush(&mut self.local,&b.local[..b.frames*8],&mut b.local_offset).map_err(err)?{
+                self.last_local=now;
+            }
+            if b.pending(){break;}
+            match self.input.read(&mut b.capture[b.used..]){
+                Ok(0)=>return Err("PCM capture EOF".into()),
+                Ok(n)=>{b.used+=n;self.last_input=now;},
+                Err(e) if transient(&e)=>break,
+                Err(e)=>return Err(err(e)),
+            }
+            b.encode(&mut self.stream)?;
+        }
+        if now-self.last_input>STALL || now-self.last_send>STALL || now-self.last_local>STALL{
+            return Err("PCM transport stalled (capture or sink); stopped".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn one_capture_block_produces_both_outputs_and_keeps_partial(){
+        let mut b=Block::new();let mut s=Stream::new(Gains::default());
+        b.capture[..4].copy_from_slice(&0.25f32.to_le_bytes());
+        b.capture[4..7].copy_from_slice(&[1,2,3]);b.used=7;
+        b.encode(&mut s).unwrap();
+        assert_eq!(b.frames,1);assert_eq!(b.used,3);
+        assert_eq!(&b.capture[..3],&[1,2,3]);
+        assert_eq!(f32::from_le_bytes(b.send[..4].try_into().unwrap()),0.2);
+        assert_eq!(&b.local[..8],&[0;8]);
+        assert_eq!(s.status().clock,1);
+        assert!(b.encode(&mut s).is_err());
+    }
+    #[test]
+    fn partial_sink_writes_never_duplicate_bytes(){
+        struct Short(Vec<u8>);
+        impl Write for Short{
+            fn write(&mut self,b:&[u8])->io::Result<usize>{
+                let n=b.len().min(3);self.0.extend_from_slice(&b[..n]);Ok(n)
+            }
+            fn flush(&mut self)->io::Result<()>{Ok(())}
+        }
+        let mut p=Short(Vec::new());let mut i=0;
+        while flush(&mut p,b"abcdefgh",&mut i).unwrap(){}
+        assert_eq!(p.0,b"abcdefgh");assert_eq!(i,8);
+    }
+    #[test]
+    fn pipe_specs_are_exact_and_raw(){
+        let c=command(false,"123","cuewire.test",25,2);
+        let a:Vec<_>=c.get_args().map(|x|x.to_string_lossy().into_owned()).collect();
+        assert!(a.contains(&"--target=123".into()));
+        assert!(a.contains(&"--raw".into()));
+        assert!(a.contains(&"--channel-map=stereo".into()));
+        assert_eq!(a.last().unwrap(),"-");
+    }
+}

@@ -273,9 +273,22 @@ mod tests {
         assert!(out[0].send_attenuation<1.);
         assert_eq!(out[0].local_attenuation,1.);
         assert!(out[1].send_attenuation>out[0].send_attenuation);
-        assert!(out[1].send_attenuation-out[0].send_attenuation<=1./RELEASE_FRAMES as f64+f64::EPSILON);
+        assert_eq!(out[1].send_attenuation,
+                   out[0].send_attenuation+1./f64::from(RELEASE_FRAMES));
         assert_eq!(out[2].virtual_mic,0.);
         assert_eq!(out[2].local_left,0.);
+    }
+    #[test]
+    fn music_stop_leaves_voice_path_live_and_local_silent() {
+        let mut e=Engine::new(unity());
+        let input=[sig(0.125,0.25,0.25),sig(0.125,0.,0.)];
+        let mut out=[Output::default();2];
+        e.process(&input,TrackGain::UNITY,&mut out).unwrap();
+        assert_eq!(out[0].virtual_mic,0.375);
+        assert_eq!(out[1].virtual_mic,0.125);
+        assert_eq!(out[0].voice_send_pre,out[1].voice_send_pre);
+        assert_eq!(out[1].music_send_pre,0.);
+        assert_eq!((out[1].local_left,out[1].local_right),(0.,0.));
     }
     #[test]
     fn ramp_reaches_target_at_exact_sample_and_duplicate_is_idempotent() {

@@ -7,6 +7,7 @@ pub mod wav;
 pub mod fft;
 pub mod voice_wav;
 pub mod voice;
+pub mod engine;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gain(f32);

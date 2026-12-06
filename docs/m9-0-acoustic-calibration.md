@@ -86,3 +86,21 @@ quiet. Send aggregate JSON only, not a device dump or event trace.
 If permission/clock request fails, stop and diagnose existing
 access; no changes to access control. Super+C process-tree behavior
 not yet verified, normal Ctrl+C/timer inherited. live_ready=false.
+
+
+## First physical attempt — transport accepted, calibration pending
+
+Operator supplied aggregate screenshot: ok=true, timed_out=true,
+2108 buffers, 2158592 PCM frames, 4216 sink blocks; no rejected
+buffers, graph breaks, range violations, or event fault. 67456
+feature records, 53 anonymous transitions, 75 repeats ignored.
+Event read lag 113397..21411380 ns, not a delivery guarantee.
+Press: 26 crowded, zero isolated. Release: 25 crowded, one edge,
+one isolated but weak. No train or holdout matches in either class;
+no offset estimated. Transport works in this session, acoustic
+calibration is not accepted. No raw event data or audio committed.
+Repeat unchanged executable for 60 seconds with roughly 1 second
+between press and release and between release and next press.
+Use 20 isolated press/release pairs, initial/final quiet time,
+no speech or other typing; auto-repeat is ignored. Do not relax
+the isolation or feature thresholds based on this attempt.

@@ -101,7 +101,25 @@ class DryShadow:
             'service_max_ns':self.service_max_ns}
 
 
-def run(binary,serial,seconds):
+class PatternVerifier:
+    """Strict 1021-frame diagnostic ramp; arbitrary initial phase only."""
+    def __init__(self):
+        self.phase=None
+        self.cursor=0
+
+    def push(self,a,pcm):
+        if a!=self.cursor or not isinstance(pcm,bytes) or not 2<=len(pcm)<=1024 or len(pcm)%2:
+            raise RuntimeError('invalid pattern input')
+        x=np.frombuffer(pcm,dtype='<i2')
+        if self.phase is None:
+            self.phase=int(x[0])+510
+            if not 0<=self.phase<1021:raise RuntimeError('invalid test pattern initial phase')
+        expected=(np.arange(len(x),dtype=np.int64)+(self.phase+a)%1021)%1021-510
+        if not np.array_equal(x,expected):raise RuntimeError('synthetic source PCM pattern mismatch')
+        self.cursor+=len(x)
+
+
+def run(binary,serial,seconds,*,test_source_pattern=False):
     from voice_m89_sparse import SparseCompactStream
     if not serial.isascii() or not serial.isdecimal() or not 0<int(serial)<2**64:
         raise ValueError('explicit decimal source serial required')
@@ -110,6 +128,7 @@ def run(binary,serial,seconds):
     # Compatibility probes and allocations before acquiring the microphone.
     engine=SparseCompactStream(0,profile='strong')
     shadow=DryShadow(engine);decoder=PacketDecoder()
+    pattern=PatternVerifier() if test_source_pattern else None
     proc=None
     start=time.monotonic_ns()
     deadline=start+(seconds+10)*10**9
@@ -130,7 +149,9 @@ def run(binary,serial,seconds):
                 try:data=os.read(fd,READ_SIZE)
                 except BlockingIOError:continue
                 if not data:break
-                for a,pcm in decoder.feed(data):shadow.push(a,pcm)
+                for a,pcm in decoder.feed(data):
+                    if pattern is not None:pattern.push(a,pcm)
+                    shadow.push(a,pcm)
         decoder.finish()
         if proc.wait(timeout=2)!=0:raise RuntimeError('native capture failed')
         result=shadow.finish()
@@ -145,6 +166,9 @@ def run(binary,serial,seconds):
             'spectral_analysis_calls':engine.spectrum.analysis_count,
             'spectral_synthesis_calls':engine.spectrum.synthesis_count,
             'keyboard_opened':False,'playback':False,'live_ready':False})
+        if pattern is not None:
+            if pattern.cursor!=shadow.received:raise RuntimeError('pattern count mismatch')
+            result.update({'synthetic_pattern_exact':True,'pattern_checked_samples':pattern.cursor})
         return result
     finally:
         if proc is not None:
@@ -159,11 +183,12 @@ def main():
     p.add_argument('--capture',required=True)
     p.add_argument('--serial',required=True)
     p.add_argument('--seconds',type=int,default=30)
+    p.add_argument('--test-source-pattern',action='store_true')
     a=p.parse_args()
     def interrupt(sig,frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM,interrupt)
-    try:print(json.dumps(run(a.capture,a.serial,a.seconds),indent=2,sort_keys=True))
+    try:print(json.dumps(run(a.capture,a.serial,a.seconds,test_source_pattern=a.test_source_pattern),indent=2,sort_keys=True))
     except KeyboardInterrupt:return 130
     except (ValueError,RuntimeError,OSError,subprocess.TimeoutExpired) as e:
         print(json.dumps({'schema':'cuewire-M9.1a-dry-shadow-v1','ok':False,

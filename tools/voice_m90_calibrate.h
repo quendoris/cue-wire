@@ -56,8 +56,11 @@ static int cal_cmp_i64(const void *a,const void *b)
     int64_t x=*(const int64_t *)a,y=*(const int64_t *)b;
     return (x>y)-(x<y);
 }
-static bool cal_summarize(const struct calibration *c,struct cal_result out[2])
+static bool cal_summarize_mode(const struct calibration *c,struct cal_result out[2],
+                               const int64_t fixed[2])
 {
+    if(fixed && (fixed[0]<-CAL_WINDOW || fixed[0]>CAL_WINDOW ||
+                 fixed[1]<-CAL_WINDOW || fixed[1]>CAL_WINDOW))return false;
     int64_t train[2][CAL_EVENT_CAP],test[2][CAL_EVENT_CAP];
     unsigned seen[2]={0,0};
     memset(out,0,2*sizeof(*out));
@@ -71,7 +74,7 @@ static bool cal_summarize(const struct calibration *c,struct cal_result out[2])
            c->features[c->nf-1].ns<e.ns+CAL_WINDOW){r->edge++;continue;}
         r->isolated++;
         /* Split before scoring, by isolated-event ordinal within class. */
-        bool held=(seen[e.kind]++%2)!=0;
+        bool held=fixed || (seen[e.kind]++%2)!=0;
         int64_t mags[2048];unsigned count=0;uint32_t best=0;int64_t peak=0;
         for(unsigned j=0;j<c->nf;j++){
             struct cal_feature f=c->features[j];
@@ -90,9 +93,12 @@ static bool cal_summarize(const struct calibration *c,struct cal_result out[2])
     }
     for(unsigned k=0;k<2;k++){
         struct cal_result *r=&out[k];
-        if(!r->train)continue;
-        qsort(train[k],r->train,sizeof(int64_t),cal_cmp_i64);
-        r->offset=train[k][(r->train-1)/2];
+        if(fixed)r->offset=fixed[k];
+        else {
+            if(!r->train)continue;
+            qsort(train[k],r->train,sizeof(int64_t),cal_cmp_i64);
+            r->offset=train[k][(r->train-1)/2];
+        }
         for(unsigned i=0;i<r->holdout;i++){
             int64_t d=test[k][i]-r->offset;
             if(!i || d<r->residual_min)r->residual_min=d;
@@ -101,6 +107,15 @@ static bool cal_summarize(const struct calibration *c,struct cal_result out[2])
         }
     }
     return true;
+}
+static inline bool cal_summarize(const struct calibration *c,struct cal_result out[2])
+{
+    return cal_summarize_mode(c,out,NULL);
+}
+static inline bool cal_validate(const struct calibration *c,struct cal_result out[2],
+                                const int64_t fixed[2])
+{
+    return fixed && cal_summarize_mode(c,out,fixed);
 }
 #ifdef CUEWIRE_CAL_SELFTEST
 #include <assert.h>
@@ -128,11 +143,26 @@ int main(void)
         assert(r[k].offset==(k?20000000:-10000000));
         assert(r[k].residual_min==3000000 && r[k].residual_max==3000000 && r[k].within_12ms==3);
     }
+    const int64_t fixed[2]={-10000000,20000000};
+    assert(cal_validate(c,r,fixed));
+    for(unsigned k=0;k<2;k++){
+        assert(r[k].isolated==6 && r[k].train==0 && r[k].holdout==6);
+        assert(r[k].offset==fixed[k] && r[k].residual_min==0 &&
+               r[k].residual_max==3000000 && r[k].within_12ms==6);
+    }
+    const int64_t wrong[2]={10000000,40000000};
+    assert(cal_validate(c,r,wrong));
+    for(unsigned k=0;k<2;k++){
+        assert(r[k].train==0 && r[k].holdout==6 && r[k].offset==wrong[k]);
+        assert(r[k].residual_min==-20000000 && r[k].residual_max==-17000000 && r[k].within_12ms==0);
+    }
+    const int64_t invalid[2]={INT64_MAX,0};
+    assert(!cal_validate(c,r,invalid) && !cal_validate(c,r,NULL));
     assert(!cal_event_add(c,1000000000,0));
     assert(cal_event_add(c,9500000000,0));assert(cal_event_add(c,9600000000,1));
     assert(cal_summarize(c,r));assert(r[0].crowded==1 && r[1].crowded==1);
     memset(c,0,sizeof(*c));assert(cal_event_add(c,1000000000,0));assert(cal_summarize(c,r));assert(r[0].edge==1);
-    free(c);puts("M9.0d calibration arithmetic selftest: OK");return 0;
+    free(c);puts("M9.0d/e calibration arithmetic selftest: OK");return 0;
 }
 #endif
 #endif

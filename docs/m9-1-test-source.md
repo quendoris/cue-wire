@@ -91,3 +91,51 @@ status -n again; node must disappear and default remain unchanged.
 Send aggregate source/receiver JSON and whether default/cleanup
 checks passed. Do not change routing or permissions. Super+C
 process-tree termination still untested; no live correction.
+
+
+## M9.1b-r1: registry selection and startup neutral buffers
+
+The operator's registry dump showed matching node.name/media.class on
+both the client and the Node. Select type PipeWire:Interface:Node
+explicitly; use its current object.serial, not the client serial or
+transient object.id. The next run reached the synthetic source:
+source streaming=true, 67 buffers of 2048 frames, 137216 generated
+frames, no buffer/request faults. Receiver stopped at its first
+2048-frame buffer, flagged_chunks=1, ingest_frames=0, pipe_faults=0.
+The combined flag counter does not identify EMPTY versus CORRUPTED.
+Source exited after manual interrupt. Registration and graph connection
+observed, exact PCM transfer not yet accepted. Observed virtual graph
+buffer length 2048 (42.667 ms nominal); no global rate/quantum changes.
+
+Capture revision 07ddf976fb3bee6ebc04dc9397ffa816dce05c99 adds raw
+fatal chunk/header flag values to aggregate diagnostics. Compile a
+separate test receiver with -DCUEWIRE_TEST_SOURCE_RECEIVER. It can
+discard at most eight initial nonzero-size, structurally valid chunks
+whose flags equal SPA_CHUNK_FLAG_EMPTY, with no corrupted/discontinuous
+header, strictly before first accepted PCM. Skipped buffers/frames
+are counted separately, not forwarded, not included in accepted
+frame coordinates or cycle/ingest statistics. No payload read for
+these chunks. Corruption, invalid sizes, any fatal flags after first
+PCM, and excess startup EMPTY remain fatal. Ordinary capture builds
+do not enable this exception. Use test build only with explicitly
+resolved synthetic source node; macro is not a registry identity
+check. Pattern verifier unchanged. This tests contiguous accepted
+suffix, not full startup continuity. No silence insertion or
+post-start resynchronization. Existing source binary unchanged.
+
+Locally executed a reproduction of the decision helper with
+-Wall -Wextra -Werror and UBSan over 576 combinations of enabled,
+accepted, skipped, chunk flag and bad-header predicates; exactly eight
+allowed cases. Added seven assertions to actual capture selftest.
+Native translation unit and repository selftest not executed locally.
+Build on Arch:
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -DCUEWIRE_SELFTEST tools/voice_m91_pw_capture.c -o .audit/m9-native/capture-selftest
+    .audit/m9-native/capture-selftest
+    cc -std=gnu11 -O2 -Wall -Wextra -DCUEWIRE_TEST_SOURCE_RECEIVER tools/voice_m91_pw_capture.c $(pkg-config --cflags --libs libpipewire-0.3) -o .audit/m9-native/pw-test-receiver
+
+Use the new receiver with shadow --test-source-pattern against the
+same synthetic source. Do not overwrite or use it for the physical
+capture executable. Inspect startup_empty_buffers, fatal flags,
+exact pattern and dry equality. If transfer fails, keep strict checks;
+diagnose the actual flag or pattern discrepancy. No routing changes.
+Reference: https://docs.pipewire.org/group__spa__buffer.html

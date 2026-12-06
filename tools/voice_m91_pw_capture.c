@@ -30,6 +30,18 @@ static bool valid_target(const char *s)
     return true;
 }
 
+/* Startup exception is only for a separately built synthetic receiver.
+ * No payload from a discarded buffer is forwarded or counted as PCM.
+ */
+#define STARTUP_EMPTY_LIMIT 8u
+static bool can_skip_startup_empty(bool enabled, uint64_t accepted,
+                                  uint64_t skipped, bool empty_only,
+                                  bool bad_header)
+{
+    return enabled && accepted==0 && skipped<STARTUP_EMPTY_LIMIT &&
+           empty_only && !bad_header;
+}
+
 struct range { uint64_t count; int64_t min, max; };
 static void add(struct range *r, int64_t x)
 {
@@ -119,6 +131,13 @@ int main(void)
     assert(!valid_target("-1"));
     assert(!valid_target("12 "));
     assert(!valid_target("alsa_output.test"));
+    assert(can_skip_startup_empty(true,0,0,true,false));
+    assert(can_skip_startup_empty(true,0,7,true,false));
+    assert(!can_skip_startup_empty(true,0,8,true,false));
+    assert(!can_skip_startup_empty(false,0,0,true,false));
+    assert(!can_skip_startup_empty(true,1,0,true,false));
+    assert(!can_skip_startup_empty(true,0,0,false,false));
+    assert(!can_skip_startup_empty(true,0,0,true,true));
     struct stats s={0};
     pts_observe(&s,480,true,true,false,1000000000,1010000000);
     pts_observe(&s,480,true,true,false,1010000000,1020000000);
@@ -165,7 +184,8 @@ struct probe {
     uint64_t sink_frames,sink_blocks,flagged_chunks;
     bool sink_fault;
     int pcm_fd;
-    uint64_t pipe_faults;
+    uint64_t pipe_faults, startup_empty_buffers, startup_empty_frames;
+    uint32_t last_flagged_chunk_flags, last_flagged_header_flags;
     bool format_ok, streaming, stopping, timed_out, interrupted, failed;
     bool meta_request_failed;
 };
@@ -269,16 +289,33 @@ static void process(void *data)
         else {
             struct spa_meta_header *h=spa_buffer_find_meta_data(
                 buf,SPA_META_Header,sizeof(struct spa_meta_header));
+            struct spa_data *d=&buf->datas[0];
+            bool bad_header=h && (h->flags&(SPA_META_HEADER_FLAG_DISCONT|SPA_META_HEADER_FLAG_CORRUPTED));
+#ifdef CUEWIRE_TEST_SOURCE_RECEIVER
+            const bool synthetic_receiver=true;
+#else
+            const bool synthetic_receiver=false;
+#endif
+            if (can_skip_startup_empty(synthetic_receiver,p->ingest.frames,
+                    p->startup_empty_buffers,d->chunk->flags==SPA_CHUNK_FLAG_EMPTY,bad_header)) {
+                p->startup_empty_buffers++;
+                p->startup_empty_frames+=n;
+                if(pw_stream_queue_buffer(p->stream,b)<0)stop(p,true);
+                return;
+            }
             bool valid=h && h->pts!=SPA_TIME_INVALID && h->pts>=0;
             pts_observe(s,n,h!=NULL,valid,h && (h->flags&SPA_META_HEADER_FLAG_DISCONT),
                         valid?h->pts:0,after);
             if (h && (h->flags&SPA_META_HEADER_FLAG_DISCONT)) cycle_break(&p->cycle);
             if (rc<0 || before<0 || after<before) cycle_break(&p->cycle);
             else cycle_observe(&p->cycle,n,t.ticks,t.now,b->time,after,t.size,t.rate.num,t.rate.denom);
-            struct spa_data *d=&buf->datas[0];
-            bool flagged=(d->chunk->flags&(SPA_CHUNK_FLAG_EMPTY|SPA_CHUNK_FLAG_CORRUPTED))
-                || (h && (h->flags&(SPA_META_HEADER_FLAG_DISCONT|SPA_META_HEADER_FLAG_CORRUPTED)));
-            if (flagged) { p->flagged_chunks++; ingest_break(&p->ingest); }
+            bool flagged=(d->chunk->flags&(SPA_CHUNK_FLAG_EMPTY|SPA_CHUNK_FLAG_CORRUPTED)) || bad_header;
+            if (flagged) {
+                p->flagged_chunks++;
+                p->last_flagged_chunk_flags=d->chunk->flags;
+                p->last_flagged_header_flags=h?h->flags:0;
+                ingest_break(&p->ingest);
+            }
             else {
                 bool timing=rc>=0 && before>=0 && after>=before &&
                     t.rate.num==1 && t.rate.denom==48000 && t.now>0 &&
@@ -436,6 +473,15 @@ cleanup:
         struct range r={v->count,v->min,v->max};print_range(key,&r);
     }
     printf(",\n  \"pipe_faults\":%"PRIu64,p.pipe_faults);
+    printf(",\n  \"startup_empty_buffers\":%"PRIu64",\n  \"startup_empty_frames\":%"PRIu64,
+           p.startup_empty_buffers,p.startup_empty_frames);
+    printf(",\n  \"last_flagged_chunk_flags\":%u,\n  \"last_flagged_header_flags\":%u",
+           p.last_flagged_chunk_flags,p.last_flagged_header_flags);
+#ifdef CUEWIRE_TEST_SOURCE_RECEIVER
+    printf(",\n  \"synthetic_receiver_build\":true");
+#else
+    printf(",\n  \"synthetic_receiver_build\":false");
+#endif
     printf(",\n  \"physical_clock_calibrated\":false,\n  \"live_ready\":false\n}\n");
     alarm(0);
     return ok?0:(p.interrupted?130:1);

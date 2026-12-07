@@ -18,6 +18,7 @@ import cuewire_tui as ui
 import cuewire_keymap as keymap
 import cuewire_meters as meter
 import cuewire_diagnostics as diag
+import cuewire_scope_view as scope
 import cuewire_pcm_controls as pcm
 import cuewire_console as protocol
 
@@ -81,6 +82,8 @@ class Workspace:
         self.press_until=0.0
         self.meters=None
         self.meter_redraw=0.0
+        self.scope_snapshot=None
+        self.scope_received=0.0
         self.pcm_gains=None
         self.last_gain_refresh=-10.0
 
@@ -99,6 +102,8 @@ class Workspace:
             self.keymap_error=display(exc)[:120]
 
     def close_meters(self)->None:
+        self.scope_snapshot=None
+        self.scope_received=0.0
         if self.meters is not None:
             owned,self.meters=self.meters,None
             owned.close()
@@ -125,6 +130,13 @@ class Workspace:
             return True
         if now-self.meter_redraw>=.1:
             self.meter_redraw=now
+            try:
+                snapshot=scope.read()
+                if self.scope_snapshot is None or snapshot.cursor!=self.scope_snapshot.cursor:
+                    self.scope_received=now
+                self.scope_snapshot=snapshot
+            except (ValueError,protocol.ConsoleError,OSError):
+                self.scope_snapshot=None
             return True
         return False
 
@@ -367,8 +379,9 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
 
     canvas.write(left,area.y+1,"VIRTUAL MIC / ACTUAL OUTPUT  |  "+detail(output),
                  diag.OUTPUT_GOLD,True,maxlen=width)
-    raw="VOICE / RAW INPUT  |  "+detail(voice)
-    music="MUSIC / SEND (not isolated)  |  N/A"
+    snapshot=work.scope_snapshot if work.meters is not None and now-work.scope_received<=meter.STALE_S else None
+    raw=("VOICE / SEND (mixer) | RAW " if snapshot else "VOICE / RAW INPUT | ")+detail(voice)
+    music="MUSIC / SEND (mixer)" if snapshot else "MUSIC / SEND | N/A"
     canvas.write(left,area.y+2,raw,(238,105,108),maxlen=width)
     if width>=len(raw)+len(music)+4:
         canvas.write(left+width-len(music),area.y+2,music,(105,162,244))
@@ -379,7 +392,9 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
     height=max(0,bottom-top)
     if height>0:
         if output is not None and output.folded:
-            diag.folded_wave(canvas,left,top,width,height,output.folded)
+            diag.layered_wave(canvas,left,top,width,height,
+                              snapshot.voice if snapshot else (voice.folded if voice else ()),
+                              snapshot.music if snapshot else (),output.folded)
         elif output is not None and output.frame_peaks:
             diag.standing_wave(canvas,left,top,width,height,output.frame_peaks)
         else:
@@ -389,7 +404,7 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
                          top+height//2,message,ui.MUTED,maxlen=width)
     # Never describe the gold envelope as the sum of two separately
     # measured branches: only the virtual source is actually measured.
-    footer=("even PCM / pitch cue / signed log (display only) | no files | " if output is not None and output.folded else "100ms / peak envelope | no files | ")+("normalization: query normalization" if work.live else "normalization OFF")
+    footer=("even PCM / tapered / independent output tap | no files | " if output is not None and output.folded else "100ms / peak envelope | no files | ")+("normalization: query normalization" if work.live else "normalization OFF")
     canvas.write(left,bottom,footer,ui.MUTED,maxlen=width)
 
 

@@ -40,6 +40,7 @@ class Level:
     received:float
     envelope:tuple[float,...]=()
     frame_peaks:tuple[float,...]=()
+    folded:tuple[float,...]=()
 
 
 def dbfs(value:float)->float:
@@ -62,7 +63,8 @@ def measure(raw:bytes,now:float)->Level:
         math.sqrt(math.fsum(x*x for x in samples)/WINDOW),
         max(abs(x) for x in samples),
         sum(abs(x)>=1.0 for x in samples),now,
-        coarse,fine,
+        coarse,fine,tuple((samples[i]+samples[WINDOW-1-i])*.5
+                          for i in range(WINDOW//2)),
     )
 
 

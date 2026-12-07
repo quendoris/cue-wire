@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import cuewire_tui as ui
 import cuewire_meters as meter
+import cuewire_coverage as cov
 
 DOTS=((1,2,4,64),(8,16,32,128))
 FLOOR=-60.0
@@ -209,13 +210,10 @@ def layer_masks(half:tuple[float,...],width:int,height:int)->tuple[tuple[int,...
 
 def layered_wave(canvas:ui.Canvas,x:int,y:int,width:int,height:int,
                  voice:tuple[float,...],music:tuple[float,...],output:tuple[float,...])->None:
-    # A terminal cell supports one foreground color. Gold wins collisions;
-    # do not merge red/blue dots into the measured gold contour.
-    for half,color in ((voice,VOICE_RED),(music,MUSIC_BLUE),(output,OUTPUT_GOLD)):
-        for dy,row in enumerate(layer_masks(half,width,height)):
-            for dx,bits in enumerate(row):
-                if not bits or not (0<=x+dx<canvas.width and 0<=y+dy<canvas.height):continue
-                u=abs((dx+.5)/width*2-1)
-                bg=canvas.cells[y+dy][x+dx].bg
-                alpha=.20+.80*edge_window(u)
-                canvas.cell(x+dx,y+dy,chr(0x2800+bits),ui.blend(bg,color,alpha))
+    for dy,row in enumerate(cov.coverage(voice,music,output,width,height)):
+        for dx,(bits,color) in enumerate(row):
+            if not bits or not (0<=x+dx<canvas.width and 0<=y+dy<canvas.height):continue
+            u=abs((dx+.5)/width*2-1)
+            bg=canvas.cells[y+dy][x+dx].bg
+            alpha=.20+.80*cov.taper(u)
+            canvas.cell(x+dx,y+dy,chr(0x2800+bits),ui.blend(bg,color,alpha))

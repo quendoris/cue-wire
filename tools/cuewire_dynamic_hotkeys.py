@@ -102,7 +102,7 @@ def require_inside()->None:
 
 
 def desired(mapping:dict[str,str])->dict[str,str]:
-    return {**keymap.validate(mapping),"panic":"SUPER + C"}
+    return {**{a:keymap.chord_of(v) for a,v in keymap.validate(mapping).items()},"panic":"SUPER + C"}
 
 
 # Hyprland can resolve keypad binds through the XKB translation state
@@ -210,7 +210,8 @@ def render_install(mapping:dict[str,str],token:str,ident:str)->str:
     # Panic FIRST, so startup is interruptible as early as possible.
     for action,chord,suffix in registrations(mapping):
         _,_,ignore=split(entries[action])
-        command=shlex.join([sys.executable,str(SCRIPT),"dispatch",ident,action])
+        target=("double:"+action[-1] if mapping.get(action,"").lower().endswith(" x2") else action)
+        command=shlex.join([sys.executable,str(SCRIPT),"dispatch",ident,target])
         flags=("{ dont_inhibit = true, repeating = false, "
                +("ignore_mods = true, " if ignore else "")
                +"description = "+lua_string(description(token,suffix))+" }")
@@ -316,7 +317,7 @@ def release(token:str)->None:
 def dispatch(ident:str,action:str)->int:
     """Short-lived helper from Hyprland, not a resident keyboard process."""
     validate_token(ident)
-    if action not in (*keymap.ACTIONS,"panic"):
+    if action not in (*keymap.ACTIONS,"panic") and not re.fullmatch(r"double:[0-9]",action):
         raise HotkeyError("Invalid control action")
     # A stale callback must not control another session after restart.
     if invocation()!=ident:
@@ -324,7 +325,7 @@ def dispatch(ident:str,action:str)->int:
     if action=="panic":
         call(["bash",str(ROOT/"tools/cuewire_scope.sh"),"emergency"],timeout=3)
     else:
-        command="stop" if action=="stop" else "toggle "+action[-1]
+        command="stop" if action=="stop" else ("tap " if action.startswith("double:") else "toggle ")+action[-1]
         result=protocol.request(command,timeout_seconds=0.5)
         if not result.startswith("OK "):
             raise HotkeyError("CueWire refused control action")

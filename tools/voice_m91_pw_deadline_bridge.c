@@ -39,7 +39,7 @@ struct session {
     uint64_t render_attempts,last_request,last_ready,last_inflight,last_pending;
     uint64_t first_pcm_ready,min_pcm_ready,min_pcm_remaining;
     bool last_render_started;
-    bool armed,stopping,timed_out,interrupted,consumer_left,have_tick;
+    bool armed,stopping,timed_out,interrupted,consumer_left,have_tick,foreground;
     const char *fault;
     uint64_t prearm_frames,input_blocks,output_blocks,prev_tick,prev_n;
     uint64_t no_buffer,zero_requested,flagged_input,clock_faults;
@@ -271,6 +271,9 @@ static bool connect_endpoint(struct endpoint *e,const char *serial)
             PW_KEY_TARGET_OBJECT,serial,PW_KEY_NODE_DONT_RECONNECT,"true",
             "node.dont-fallback","true","node.dont-move","true",NULL);
     if(!p)return false;
+    if(s->foreground && pw_properties_set(p,"node.latency","1024/48000")<0){
+        pw_properties_free(p);return false;
+    }
     e->stream=pw_stream_new_simple(loop,name,p,&events,e);
     if(!e->stream)return false;
     uint8_t bytes[512];struct spa_pod_builder b=SPA_POD_BUILDER_INIT(bytes,sizeof(bytes));
@@ -293,10 +296,10 @@ static bool serial_ok(const char *s)
 int main(int argc,char **argv)
 {
     if(argc!=4 || !serial_ok(argv[1])){
-        fprintf(stderr,"usage: %s PHYSICAL_OBJECT_SERIAL seconds(10..120) SUPERVISOR_PID\n",argv[0]);return 2;
+        fprintf(stderr,"usage: %s PHYSICAL_OBJECT_SERIAL seconds(0=foreground,10..120) SUPERVISOR_PID\n",argv[0]);return 2;
     }
     char *end=NULL;long seconds=strtol(argv[2],&end,10);
-    if(*end || seconds<10 || seconds>120)return 2;
+    if(end==argv[2] || *end || (seconds!=0 && (seconds<10 || seconds>120)))return 2;
     char *pid_end=NULL;
     long parent=strtol(argv[3],&pid_end,10);
     if(*pid_end || parent<=1 || parent!=getppid() ||
@@ -311,18 +314,18 @@ int main(int argc,char **argv)
        fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK)<0 ||
        dup2(STDERR_FILENO,STDOUT_FILENO)<0)return 2;
     signal(SIGPIPE,SIG_IGN);
-    alarm((unsigned)seconds+5);
+    if(seconds)alarm((unsigned)seconds+5);
     pw_init(NULL,NULL);
-    struct session s={.pcm_fd=fd};
+    struct session s={.pcm_fd=fd,.foreground=seconds==0};
     s.input.s=s.source.s=&s;s.source.output=true;
     s.loop=pw_main_loop_new(NULL);
     if(!s.loop){pw_deinit();return 2;}
     struct pw_loop *loop=pw_main_loop_get_loop(s.loop);
-    struct spa_source *timer=pw_loop_add_timer(loop,on_timer,&s);
+    struct spa_source *timer=seconds?pw_loop_add_timer(loop,on_timer,&s):NULL;
     struct timespec duration={.tv_sec=seconds};
-    if(!timer || !pw_loop_add_signal(loop,SIGINT,on_signal,&s) ||
+    if((seconds && !timer) || !pw_loop_add_signal(loop,SIGINT,on_signal,&s) ||
        !pw_loop_add_signal(loop,SIGTERM,on_signal,&s) ||
-       pw_loop_update_timer(loop,timer,&duration,NULL,false)<0){
+       (seconds && pw_loop_update_timer(loop,timer,&duration,NULL,false)<0)){
         s.fault="loop initialization failed";goto cleanup;
     }
     if(!connect_endpoint(&s.input,argv[1]) || !connect_endpoint(&s.source,NULL)){
@@ -347,6 +350,7 @@ cleanup:
     BOOL("source_registered",s.source.registered);BOOL("capture_streaming",s.input.streaming);
     BOOL("source_streaming",s.source.streaming);BOOL("consumer_left",s.consumer_left);
     BOOL("timed_out",s.timed_out);BOOL("interrupted",s.interrupted);
+    BOOL("foreground",s.foreground);
     U64("prearm_discarded_frames",s.prearm_frames);
     U64("input_frames",s.sent);U64("returned_frames",s.ring.in);U64("output_pcm_frames",s.raw.out);
     U64("unpublished_tail_frames",s.sent-s.raw.out);

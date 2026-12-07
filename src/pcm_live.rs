@@ -338,7 +338,7 @@ mod tests{
         assert_eq!(f32::from_le_bytes(b.send[..4].try_into().unwrap()),0.2);
         assert_eq!(&b.local[..8],&[0;8]);
         assert_eq!(s.status().clock,1);
-        assert!(b.encode(&mut s).is_err());
+        assert!(b.encode_with_scope(&mut s,&mut Scope::default()).is_err());
     }
     #[test]
     fn scope_uses_signed_separate_post_limiter_branches(){

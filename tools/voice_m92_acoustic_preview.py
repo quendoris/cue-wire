@@ -99,8 +99,8 @@ def compare(baseline,out):
         file_sha256=files,keyboard_opened=False,live_ready=False,
         independent_physical_holdout=False,mask_scale=0.5)
     (out/'report.json').write_text(json.dumps(result,indent=2,sort_keys=True)+'\n')
-    files['report.json']=digest(out/'report.json')
-    (out/'SHA256SUMS').write_text(''.join(f'{h}  {p}\n' for p,h in sorted(files.items())))
+    sums={**files,'report.json':digest(out/'report.json')}
+    (out/'SHA256SUMS').write_text(''.join(f'{h}  {p}\n' for p,h in sorted(sums.items())))
     return result
 
 

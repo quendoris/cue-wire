@@ -105,6 +105,49 @@ fn stop_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+// Gesture state belongs to this foreground engine only. No timer thread,
+ // input device, persistent history, or delayed single-key action.
+#[derive(Default)]
+struct DoubleTap(Option<(u8,Instant)>);
+impl DoubleTap {
+    fn tap(&mut self,id:u8,now:Instant)->bool {
+        if let Some((previous,first))=self.0 {
+            if previous==id {
+                let elapsed=now.saturating_duration_since(first);
+                if elapsed<Duration::from_millis(40) {return false;}
+                if elapsed<=Duration::from_millis(400) {
+                    self.0=None;
+                    return true;
+                }
+            }
+        }
+        self.0=Some((id,now));
+        false
+    }
+}
+#[cfg(test)]
+mod gesture_tests {
+    use super::*;
+    #[test]
+    fn double_tap_boundaries_and_reset(){
+        let start=Instant::now();
+        let mut t=DoubleTap::default();
+        let at=|ms|start+Duration::from_millis(ms);
+        assert!(!t.tap(4,at(0)));
+        assert!(!t.tap(4,at(39)));
+        assert!(t.tap(4,at(40)));
+        assert!(!t.tap(4,at(100)));
+        assert!(!t.tap(4,at(501)));
+        assert!(t.tap(4,at(901)));
+        assert!(!t.tap(4,at(1000)));
+        assert!(!t.tap(3,at(1100)));
+        assert!(!t.tap(4,at(1200)));
+        assert!(t.tap(4,at(1300)));
+        assert!(!t.tap(4,at(1400)));
+        t.0=None;
+        assert!(!t.tap(4,at(1500)));
+    }
+}
 struct Supervisor {
     config: Config,
     pid: u32,
@@ -112,6 +155,7 @@ struct Supervisor {
     voice: Option<Child>,
     cue_players: Vec<Child>,
     cue_active: Option<u8>,
+    double_tap:DoubleTap,
     pcm: Option<pcm_live::Pcm>,
 }
 
@@ -152,7 +196,7 @@ impl Supervisor {
         let bridge=spawn(&bridge_command(pid,config.latency_ms))
             .map_err(|e|format!("cannot launch pw-loopback bridge: {e}"))?;
         let mut owner=Self{
-            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,pcm:None
+            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),pcm:None
         };
         owner.wait_for_graph(Duration::from_secs(4))?;
         if pcm {
@@ -242,7 +286,18 @@ impl Supervisor {
     }
 
     fn apply(&mut self,ctl:Control)->(String,bool){
+        if matches!(&ctl,Control::Play(_)|Control::Toggle(_)|Control::Stop|Control::Quit){
+            self.double_tap.0=None;
+        }
         match ctl{
+            Control::Tap(n)=>{
+                if !self.config.cues.contains_key(&n){
+                    return (format!("ERROR cue {n} is not configured"),false);
+                }
+                if self.double_tap.tap(n,Instant::now()){
+                    self.apply(Control::Toggle(n))
+                }else{("OK awaiting double tap".into(),false)}
+            },
             Control::Play(n)=>match self.play(n){
                 Ok(x)=>(format!("OK {x}"),false),
                 Err(e)=>(format!("ERROR {e}"),false)
@@ -396,6 +451,7 @@ fn ctl(action:Control)->Result<(),String>{
     let cmd=match action{
         Control::Play(id)=>format!("play {id}"),
         Control::Toggle(id)=>format!("toggle {id}"),
+        Control::Tap(id)=>format!("tap {id}"),
         Control::Stop=>"stop".into(),
         Control::Status=>"status".into(),
         Control::Quit=>"quit".into(),

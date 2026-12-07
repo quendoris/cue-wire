@@ -99,7 +99,7 @@ def validate_socket_location(environment: Mapping[str, str] | None = None) -> Pa
 def operator_command(value: str) -> tuple[str, str | None]:
     """Allowlist ensures no command injection and no hidden shell dispatch."""
     command = value.strip()
-    if command in ("status", "stop", "quit", "gains", "normalization") or re.fullmatch(r"normalization [0-9]",command,flags=re.ASCII):
+    if command in ("status", "stop", "quit", "gains", "scope", "normalization") or re.fullmatch(r"normalization [0-9]",command,flags=re.ASCII):
         return ("remote", command)
     if re.fullmatch(r"(?:play|toggle) [0-9]", command, flags=re.ASCII):
         return ("remote", command)

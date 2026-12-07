@@ -131,3 +131,32 @@ def standing_wave(canvas:ui.Canvas,x:int,y:int,width:int,height:int,
             alpha=.50+.45*center
             canvas.cell(px,py,chr(0x2800+bits),
                         ui.blend(bg,OUTPUT_GOLD,alpha),bold=False)
+
+
+def folded_masks(half:tuple[float,...],width:int,height:int)->tuple[tuple[int,...],...]:
+    """Signed even projection, fixed linear full-scale, no temporal animation.
+
+    Each half-column selects the largest absolute measured projected
+    sample in its spatial bin (sign retained); mirrored exactly.
+    The plot is a sampled projection, not a physical resonator.
+    """
+    if width<=0 or height<=0:return ()
+    if not half:return tuple((0,)*width for _ in range(height))
+    if not all(math.isfinite(x) for x in half):raise ValueError("nonfinite projection")
+    n=len(half)
+    left=[max(half[i*n//width:max(i*n//width+1,(i+1)*n//width)],key=abs)
+          for i in range(width)]
+    points=left+left[::-1]
+    rows=[[0]*width for _ in range(height)]
+    for i,v in enumerate(points):
+        y=round((1-max(-1.,min(1.,v)))*(4*height-1)/2)
+        rows[y//4][i//2]|=DOTS[i%2][y%4]
+    return tuple(tuple(row) for row in rows)
+
+
+def folded_wave(canvas:ui.Canvas,x:int,y:int,width:int,height:int,
+                half:tuple[float,...])->None:
+    for dy,row in enumerate(folded_masks(half,width,height)):
+        for dx,bits in enumerate(row):
+            if bits and 0<=x+dx<canvas.width and 0<=y+dy<canvas.height:
+                canvas.cell(x+dx,y+dy,chr(0x2800+bits),OUTPUT_GOLD)

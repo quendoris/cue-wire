@@ -404,7 +404,7 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
                          top+height//2,message,ui.MUTED,maxlen=width)
     # Never describe the gold envelope as the sum of two separately
     # measured branches: only the virtual source is actually measured.
-    footer=("even PCM / tapered / independent output tap | no files | " if output is not None and output.folded else "100ms / peak envelope | no files | ")+("normalization: query normalization" if work.live else "normalization OFF")
+    footer=("even magnitude coverage / independent output contour | no files | " if output is not None and output.folded else "100ms / peak envelope | no files | ")+("normalization: query normalization" if work.live else "normalization OFF")
     canvas.write(left,bottom,footer,ui.MUTED,maxlen=width)
 
 

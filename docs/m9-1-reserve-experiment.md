@@ -96,3 +96,29 @@ may temporarily change scheduling for other streams. Keep 50 ms
 as full-path target, not a proven budget. Stop after the test and
 verify nodes removed/default unchanged. Future steps: full-path
 latency, bounded deadline fallback and Super+C teardown.
+
+
+## 512-frame request — observed transition and starvation
+
+Operator reports consumer byte count correct (960000). Native
+ok=false, fault="source ring starvation or startup timeout", source
+streaming=true. Input 483328, returned 480512, published 479744;
+unpublished tail 3584, ring remaining 768. Startup silence 3072
+frames in six blocks, reserve 0, ring peak 1024. Input/output min
+512 max 1024. Publication age count 479744, min 52679608 ns,
+max 64158983 ns. No flagged input, clock faults or no-buffer errors.
+Supervisor failed, so complete exact-PCM verification not established
+for this session. A post-consumer quantum increase is a plausible
+explanation (768 frames can cover 512 but not 1024); failing request
+size and exact transition time were not logged, so not proven.
+Do not accept this run as stable. Repeat with the native timer
+ending first: bridge 30 s, explicitly connected pw-record with
+latency 512 and sample-count 2880000 (60 s), timeout 45 s, no
+fallback. The consumer must remain attached until native stop.
+The consumer may exit nonzero or need timeout after source removal;
+report its status and byte count, do not require 960000 bytes in
+this deliberately different protocol. Compare both native and
+supervisor reports, actual quantum range and cleanup. No code change,
+no extra reserve, no global settings. If starvation recurs during
+active consumption, instrument failing request and ring occupancy
+before deciding a remedy. The 50 ms full-path goal remains unverified.

@@ -36,7 +36,7 @@ pub struct Config {
 pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), RunPcmNormalized(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u8), Toggle(u8), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u8>) }
+pub enum Control { Play(u8), Toggle(u8), Tap(u8), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u8>) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -70,10 +70,10 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
         [s] if s=="status"=>Ok(Control::Status),
         [s] if s=="quit"=>Ok(Control::Quit),
         [s] if s=="help"=>Ok(Control::Help),
-        [s,n] if s=="play" || s=="toggle"=>{
+        [s,n] if s=="play" || s=="toggle" || s=="tap"=>{
             let id=n.parse::<u8>().map_err(|_|"play needs integer 0..9".to_string())?;
             if id>9 {return Err("play needs integer 0..9".into());}
-            Ok(if s=="play" { Control::Play(id) } else { Control::Toggle(id) })
+            Ok(if s=="play" { Control::Play(id) } else if s=="tap" { Control::Tap(id) } else { Control::Toggle(id) })
         }
         _=>Err("expected: play N, toggle N, stop, status, quit, or help".into())
     }
@@ -247,6 +247,8 @@ mod tests{
         assert_eq!(parse_control(&a(&["play","3"])),Ok(Control::Play(3)));
         assert_eq!(parse_control(&a(&["play","0"])),Ok(Control::Play(0)));
         assert_eq!(parse_control(&a(&["toggle","4"])),Ok(Control::Toggle(4)));
+        assert_eq!(parse_control(&a(&["tap","4"])),Ok(Control::Tap(4)));
+        assert!(parse_control(&a(&["tap","10"])).is_err());
         assert!(parse_control(&a(&["toggle","10"])).is_err());
         assert!(parse_control(&a(&["play","10"])).is_err());
         assert!(parse_control(&a(&["quit","extra"])).is_err());

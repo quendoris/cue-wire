@@ -295,7 +295,8 @@ def keymap_command(model: Model, command: str, persistent: bool) -> bool:
         model.selected=4
         model.add(("STAGED local: " if persistent else "DEMO memory: ")+summary)
         if persistent:
-            model.add("NOT ACTIVE: run keymap check + compile; manual Lua reload")
+            model.add("NOT ACTIVE: restart managed --hotkeys session" if getattr(model,"managed",False)
+                      else "NOT ACTIVE: managed --hotkeys required for x2")
         else:
             model.add("DEMO ONLY: no profile/config/device changed")
     except keymap.KeymapError as exc:

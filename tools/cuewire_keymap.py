@@ -55,6 +55,7 @@ def defaults()->dict[str,str]:
 def parse_key(value:str)->str:
     if not isinstance(value,str) or len(value)>80:
         raise KeymapError("Invalid or overly long key name")
+    value=value.strip()
     double=value.upper().endswith(' X2')
     if double:value=value[:-3].rstrip()
     # No string is inserted into Lua except this closed, ASCII-only grammar.

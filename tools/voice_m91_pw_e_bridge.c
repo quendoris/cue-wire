@@ -1,0 +1,339 @@
+/* M9.1d: supervised native bridge with external exact dry E worker.
+ * No event input, audio files, speaker output or persistent settings.
+ * Both process callbacks use the same main loop (no RT_PROCESS).
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <inttypes.h>
+#include <signal.h>
+#include <unistd.h>
+#include <time.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/prctl.h>
+#include <pipewire/pipewire.h>
+#include <spa/param/audio/format-utils.h>
+#include <spa/buffer/meta.h>
+#include "voice_m91_bridge_ring.h"
+
+struct session;
+struct endpoint {
+    struct session *s;
+    struct pw_stream *stream;
+    bool output,format_ok,registered,streaming;
+};
+struct session {
+    struct pw_main_loop *loop;
+    struct endpoint input,source;
+    struct bridge_ring ring;
+    int pcm_fd;
+    uint64_t sent,stamp[BRIDGE_CAP],age_count,age_min,age_max;
+    uint8_t pending[4096+1040];
+    size_t pending_n;
+    uint64_t capture_packets,wet_packets;
+    bool armed,stopping,timed_out,interrupted,consumer_left,have_tick;
+    const char *fault;
+    uint64_t prearm_frames,input_blocks,output_blocks,prev_tick,prev_n;
+    uint64_t no_buffer,zero_requested,flagged_input,clock_faults;
+    uint32_t input_min,input_max,output_min,output_max;
+};
+
+static void stop(struct session *s,const char *fault)
+{
+    if(fault && !s->fault)s->fault=fault;
+    s->stopping=true;pw_main_loop_quit(s->loop);
+}
+static void state(void *data,enum pw_stream_state old,enum pw_stream_state now,const char *error)
+{
+    struct endpoint *e=data;struct session *s=e->s;(void)old;
+    if(s->stopping)return;
+    if(now==PW_STREAM_STATE_PAUSED || now==PW_STREAM_STATE_STREAMING){
+        if(!e->registered && e->output)
+            fprintf(stderr,"CueWire E dry source registered; explicit consumer required\n");
+        e->registered=true;
+    }
+    if(now==PW_STREAM_STATE_STREAMING)e->streaming=true;
+    if(now==PW_STREAM_STATE_ERROR || (e->registered && now==PW_STREAM_STATE_UNCONNECTED)){
+        if(error)fprintf(stderr,"PipeWire: %s\n",error);
+        stop(s,e->output?"source disconnected":"capture disconnected");return;
+    }
+    if(e->streaming && now==PW_STREAM_STATE_PAUSED && s->armed){
+        if(e->output){s->consumer_left=true;stop(s,NULL);}
+        else stop(s,"capture paused");
+    }
+}
+static void format(void *data,uint32_t id,const struct spa_pod *param)
+{
+    struct endpoint *e=data;
+    if(id!=SPA_PARAM_Format || e->s->stopping)return;
+    if(!param){e->format_ok=false;return;}
+    struct spa_audio_info_raw info={0};
+    if(spa_format_audio_raw_parse(param,&info)<0 ||
+       info.format!=SPA_AUDIO_FORMAT_S16_LE || info.rate!=48000 || info.channels!=1){
+        stop(e->s,"unexpected format");return;
+    }
+    e->format_ok=true;
+}
+static void update_size(uint32_t *lo,uint32_t *hi,uint32_t n)
+{
+    if(!*lo || n<*lo)*lo=n;
+    if(n>*hi)*hi=n;
+}
+static uint64_t now_ns(void)
+{
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t)<0)return 0;
+    return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec;
+}
+static bool send_pcm(struct session *s,const uint8_t *src,uint32_t cap,
+                     uint32_t offset,uint32_t n)
+{
+    uint64_t stamp=now_ns();
+    if(!stamp || s->sent-s->ring.out>BRIDGE_CAP-n || UINT64_MAX-s->sent<n)return false;
+    uint32_t pos=offset%cap;
+    while(n){
+        uint32_t k=n>512?512:n;
+        uint8_t packet[1040]={'C','W','P','1'};
+        for(unsigned j=0;j<4;j++)packet[4+j]=(uint8_t)(k>>(8*j));
+        for(unsigned j=0;j<8;j++)packet[8+j]=(uint8_t)(s->sent>>(8*j));
+        for(uint32_t j=0;j<k;j++){
+            packet[16+2*j]=src[pos];packet[17+2*j]=src[pos+1];
+            pos+=2;if(pos==cap)pos=0;
+            s->stamp[(s->sent+j)%BRIDGE_CAP]=stamp;
+        }
+        size_t bytes=16+2*k;
+        if(write(s->pcm_fd,packet,bytes)!=(ssize_t)bytes)return false;
+        s->sent+=k;s->capture_packets++;n-=k;
+    }
+    return true;
+}
+static bool drain_wet(struct session *s)
+{
+    /* At most four 4096-byte reads per callback. Never block. */
+    for(unsigned i=0;i<4;i++){
+        ssize_t got=read(STDIN_FILENO,s->pending+s->pending_n,4096);
+        if(got<0 && (errno==EAGAIN || errno==EWOULDBLOCK))return true;
+        if(got<0 && errno==EINTR)continue;
+        if(got<=0)return false;
+        s->pending_n+=(size_t)got;
+        size_t pos=0;
+        while(s->pending_n-pos>=16){
+            const uint8_t *p=s->pending+pos;
+            uint32_t n=0;uint64_t a=0;
+            for(unsigned j=0;j<4;j++)n|=(uint32_t)p[4+j]<<(8*j);
+            for(unsigned j=0;j<8;j++)a|=(uint64_t)p[8+j]<<(8*j);
+            if(memcmp(p,"CWP1",4) || !n || n>512 || a!=s->ring.in ||
+               a>s->sent || n>s->sent-a)return false;
+            size_t bytes=16+2*n;
+            if(s->pending_n-pos<bytes)break;
+            if(!bridge_push(&s->ring,p+16,2*n,0,2*n))return false;
+            s->wet_packets++;pos+=bytes;
+        }
+        memmove(s->pending,s->pending+pos,s->pending_n-pos);
+        s->pending_n-=pos;
+        if(s->pending_n>=1040)return false;
+    }
+    return true;
+}
+static void process_input(struct endpoint *e,struct pw_buffer *b)
+{
+    struct session *s=e->s;struct spa_buffer *buf=b->buffer;
+    if(!e->format_ok || !buf || buf->n_datas!=1 || !buf->datas[0].chunk){
+        stop(s,"invalid capture buffer");return;
+    }
+    struct spa_data *d=&buf->datas[0];struct spa_chunk *c=d->chunk;
+    if(!d->data || !d->maxsize || d->maxsize%2 || c->offset%2 ||
+       !c->size || c->size%2 || c->size>d->maxsize || c->size/2>BRIDGE_CAP ||
+       (c->stride!=0 && c->stride!=2)){
+        stop(s,"invalid capture chunk");return;
+    }
+    uint32_t n=c->size/2;b->size=n;
+    if(!s->armed){
+        s->prearm_frames+=n;
+        if(pw_stream_queue_buffer(e->stream,b)<0)stop(s,"capture queue failed");
+        return;
+    }
+    struct spa_meta_header *h=spa_buffer_find_meta_data(buf,SPA_META_Header,sizeof(*h));
+    if((c->flags&(SPA_CHUNK_FLAG_EMPTY|SPA_CHUNK_FLAG_CORRUPTED)) ||
+       (h && (h->flags&(SPA_META_HEADER_FLAG_DISCONT|SPA_META_HEADER_FLAG_CORRUPTED)))){
+        s->flagged_input++;stop(s,"flagged capture chunk");return;
+    }
+    struct pw_time t={0};
+    if(pw_stream_get_time_n(e->stream,&t,sizeof(t))<0 ||
+       t.rate.num!=1 || t.rate.denom!=48000 || t.now<=0 ||
+       b->time!=(uint64_t)t.now || t.size!=n ||
+       (s->have_tick && (t.ticks<=s->prev_tick || t.ticks-s->prev_tick!=s->prev_n))){
+        s->clock_faults++;stop(s,"capture graph coordinate mismatch");return;
+    }
+    s->have_tick=true;s->prev_tick=t.ticks;s->prev_n=n;
+    if(!send_pcm(s,d->data,d->maxsize,c->offset,n)){
+        stop(s,"capture pipe or outstanding PCM capacity");return;
+    }
+    if(pw_stream_queue_buffer(e->stream,b)<0){stop(s,"capture queue failed");return;}
+    s->input_blocks++;update_size(&s->input_min,&s->input_max,n);
+}
+static void process_output(struct endpoint *e,struct pw_buffer *b)
+{
+    struct session *s=e->s;struct spa_buffer *buf=b->buffer;
+    if(!e->format_ok || !buf || buf->n_datas!=1 || !buf->datas[0].data ||
+       !buf->datas[0].chunk || buf->datas[0].maxsize<2){
+        stop(s,"invalid source buffer");return;
+    }
+    struct spa_data *d=&buf->datas[0];
+    uint64_t cap=d->maxsize/2,n=b->requested;
+    if(!n){s->zero_requested++;n=cap<1024?cap:1024;}
+    if(!n || n>cap || n>BRIDGE_CAP-BRIDGE_RESERVE){
+        stop(s,"source request exceeds capacity");return;
+    }
+    s->armed=true;
+    if(!drain_wet(s)){stop(s,"invalid or closed E return pipe");return;}
+    uint64_t a=s->ring.out;
+    enum bridge_result r=bridge_render(&s->ring,d->data,(uint32_t)n);
+    if(r==BRIDGE_FAULT){stop(s,"source ring starvation or startup timeout");return;}
+    d->chunk->offset=0;d->chunk->stride=2;d->chunk->size=(uint32_t)(2*n);
+    d->chunk->flags=r==BRIDGE_START?SPA_CHUNK_FLAG_EMPTY:0;b->size=n;
+    if(pw_stream_queue_buffer(e->stream,b)<0){stop(s,"source queue failed");return;}
+    if(r==BRIDGE_PCM){
+        uint64_t t=now_ns();
+        for(uint64_t j=a;j<s->ring.out;j++){
+            uint64_t stamp=s->stamp[j%BRIDGE_CAP];
+            if(!stamp || t<stamp){stop(s,"invalid publication clock");return;}
+            uint64_t age=t-stamp;
+            if(!s->age_count || age<s->age_min)s->age_min=age;
+            if(age>s->age_max)s->age_max=age;
+            s->age_count++;
+        }
+    }
+    s->output_blocks++;update_size(&s->output_min,&s->output_max,(uint32_t)n);
+}
+static void process(void *data)
+{
+    struct endpoint *e=data;struct session *s=e->s;
+    if(s->stopping)return;
+    struct pw_buffer *b=pw_stream_dequeue_buffer(e->stream);
+    if(!b){s->no_buffer++;stop(s,"no PipeWire buffer");return;}
+    if(e->output)process_output(e,b);else process_input(e,b);
+}
+static const struct pw_stream_events events={
+    PW_VERSION_STREAM_EVENTS,.state_changed=state,.param_changed=format,.process=process
+};
+static void on_signal(void *data,int sig)
+{
+    struct session *s=data;(void)sig;s->interrupted=true;stop(s,NULL);
+}
+static void on_timer(void *data,uint64_t n)
+{
+    struct session *s=data;(void)n;s->timed_out=true;stop(s,NULL);
+}
+static bool connect_endpoint(struct endpoint *e,const char *serial)
+{
+    struct session *s=e->s;struct pw_loop *loop=pw_main_loop_get_loop(s->loop);
+    struct pw_properties *p;
+    const char *name=e->output?"cuewire-m91-e-source":"cuewire-m91-e-capture";
+    if(e->output)
+        p=pw_properties_new(PW_KEY_MEDIA_TYPE,"Audio",PW_KEY_MEDIA_CATEGORY,"Capture",
+            PW_KEY_MEDIA_CLASS,"Audio/Source",PW_KEY_NODE_NAME,name,
+            PW_KEY_NODE_DESCRIPTION,"CueWire E (dry validation)",
+            "node.virtual","true","node.autoconnect","false","priority.session","1",NULL);
+    else
+        p=pw_properties_new(PW_KEY_MEDIA_TYPE,"Audio",PW_KEY_MEDIA_CATEGORY,"Capture",
+            PW_KEY_MEDIA_ROLE,"Communication",PW_KEY_NODE_NAME,name,
+            PW_KEY_TARGET_OBJECT,serial,PW_KEY_NODE_DONT_RECONNECT,"true",
+            "node.dont-fallback","true","node.dont-move","true",NULL);
+    if(!p)return false;
+    e->stream=pw_stream_new_simple(loop,name,p,&events,e);
+    if(!e->stream)return false;
+    uint8_t bytes[512];struct spa_pod_builder b=SPA_POD_BUILDER_INIT(bytes,sizeof(bytes));
+    const struct spa_pod *param=spa_format_audio_raw_build(&b,SPA_PARAM_EnumFormat,
+        &SPA_AUDIO_INFO_RAW_INIT(.format=SPA_AUDIO_FORMAT_S16_LE,.rate=48000,
+                                 .channels=1,.position={SPA_AUDIO_CHANNEL_MONO}));
+    return param && pw_stream_connect(e->stream,e->output?PW_DIRECTION_OUTPUT:PW_DIRECTION_INPUT,
+        PW_ID_ANY,PW_STREAM_FLAG_MAP_BUFFERS|(e->output?0:PW_STREAM_FLAG_AUTOCONNECT),&param,1)>=0;
+}
+static bool serial_ok(const char *s)
+{
+    if(*s<'1' || *s>'9')return false;
+    uint64_t v=0;
+    for(;*s;s++){
+        if(*s<'0' || *s>'9' || v>(UINT64_MAX-(unsigned)(*s-'0'))/10)return false;
+        v=v*10+(unsigned)(*s-'0');
+    }
+    return true;
+}
+int main(int argc,char **argv)
+{
+    if(argc!=4 || !serial_ok(argv[1])){
+        fprintf(stderr,"usage: %s PHYSICAL_OBJECT_SERIAL seconds(10..120) SUPERVISOR_PID\n",argv[0]);return 2;
+    }
+    char *end=NULL;long seconds=strtol(argv[2],&end,10);
+    if(*end || seconds<10 || seconds>120)return 2;
+    char *pid_end=NULL;
+    long parent=strtol(argv[3],&pid_end,10);
+    if(*pid_end || parent<=1 || parent!=getppid() ||
+       prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || parent!=getppid())return 2;
+    struct stat st;
+    if(fstat(STDIN_FILENO,&st)<0 || !S_ISFIFO(st.st_mode) ||
+       fstat(STDOUT_FILENO,&st)<0 || !S_ISFIFO(st.st_mode) ||
+       fpathconf(STDOUT_FILENO,_PC_PIPE_BUF)<1040)return 2;
+    int fd=dup(STDOUT_FILENO);
+    if(fd<0 || fcntl(fd,F_SETFD,FD_CLOEXEC)<0 ||
+       fcntl(fd,F_SETFL,O_NONBLOCK)<0 ||
+       fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK)<0 ||
+       dup2(STDERR_FILENO,STDOUT_FILENO)<0)return 2;
+    signal(SIGPIPE,SIG_IGN);
+    alarm((unsigned)seconds+5);
+    pw_init(NULL,NULL);
+    struct session s={.pcm_fd=fd};
+    s.input.s=s.source.s=&s;s.source.output=true;
+    s.loop=pw_main_loop_new(NULL);
+    if(!s.loop){pw_deinit();return 2;}
+    struct pw_loop *loop=pw_main_loop_get_loop(s.loop);
+    struct spa_source *timer=pw_loop_add_timer(loop,on_timer,&s);
+    struct timespec duration={.tv_sec=seconds};
+    if(!timer || !pw_loop_add_signal(loop,SIGINT,on_signal,&s) ||
+       !pw_loop_add_signal(loop,SIGTERM,on_signal,&s) ||
+       pw_loop_update_timer(loop,timer,&duration,NULL,false)<0){
+        s.fault="loop initialization failed";goto cleanup;
+    }
+    if(!connect_endpoint(&s.input,argv[1]) || !connect_endpoint(&s.source,NULL)){
+        s.fault="stream connection failed";goto cleanup;
+    }
+    if(!s.stopping && pw_main_loop_run(s.loop)<0)s.fault="main loop failed";
+cleanup:
+    s.stopping=true;
+    if(s.source.stream)pw_stream_destroy(s.source.stream);
+    if(s.input.stream)pw_stream_destroy(s.input.stream);
+    pw_main_loop_destroy(s.loop);pw_deinit();close(fd);alarm(0);
+    bool ok=!s.fault && !s.ring.fault && s.ring.started && s.ring.out>0 &&
+            (s.timed_out || s.interrupted || s.consumer_left);
+    printf("{\n  \"schema\":\"cuewire-M9.1d-e-bridge-v1\",\n  \"ok\":%s,\n  \"fault\":",
+           ok?"true":"false");
+    if(s.fault)printf("\"%s\"",s.fault);else printf("null");
+#define U64(name,value) printf(",\n  \"" name "\":%"PRIu64,(uint64_t)(value))
+#define BOOL(name,value) printf(",\n  \"" name "\":%s",(value)?"true":"false")
+    BOOL("source_registered",s.source.registered);BOOL("capture_streaming",s.input.streaming);
+    BOOL("source_streaming",s.source.streaming);BOOL("consumer_left",s.consumer_left);
+    BOOL("timed_out",s.timed_out);BOOL("interrupted",s.interrupted);
+    U64("prearm_discarded_frames",s.prearm_frames);
+    U64("input_frames",s.sent);U64("returned_frames",s.ring.in);U64("output_pcm_frames",s.ring.out);
+    U64("unpublished_tail_frames",s.sent-s.ring.out);
+    U64("startup_silence_frames",s.ring.start_frames);
+    U64("startup_silence_blocks",s.ring.start_blocks);
+    U64("ring_peak_frames",s.ring.peak);U64("ring_capacity_frames",BRIDGE_CAP);
+    U64("input_blocks",s.input_blocks);U64("output_blocks",s.output_blocks);
+    U64("input_min_frames",s.input_min);U64("input_max_frames",s.input_max);
+    U64("output_min_frames",s.output_min);U64("output_max_frames",s.output_max);
+    U64("no_buffer",s.no_buffer);U64("zero_requested",s.zero_requested);
+    U64("flagged_input",s.flagged_input);U64("clock_faults",s.clock_faults);
+    U64("capture_packets",s.capture_packets);U64("wet_packets",s.wet_packets);
+    U64("publication_age_count",s.age_count);U64("publication_age_min_ns",s.age_min);
+    U64("publication_age_max_ns",s.age_max);
+#undef BOOL
+#undef U64
+    printf(",\n  \"dsp_enabled\":true,\n  \"live_ready\":false\n}\n");
+    return ok?0:1;
+}

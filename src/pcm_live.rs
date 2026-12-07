@@ -99,6 +99,45 @@ fn flush(pipe:&mut impl Write,bytes:&[u8],offset:&mut usize)->io::Result<bool>{
     }
 }
 
+// Only the latest 12 ms of actual mixer contributions, in RAM.
+// Snapshot queries do not advance the mixer or retain a history.
+const SCOPE_FRAMES:usize=576;
+#[derive(Default)]
+struct Scope {
+    frames:std::collections::VecDeque<[f64;2]>,
+    cursor:u64,
+}
+impl Scope {
+    fn push(&mut self,o:&[Output]){
+        for x in o {
+            if self.frames.len()==SCOPE_FRAMES {self.frames.pop_front();}
+            self.frames.push_back([x.voice_send_pre*x.send_attenuation,
+                                   x.music_send_pre*x.send_attenuation]);
+            self.cursor=self.cursor.saturating_add(1);
+        }
+    }
+    fn reply(&self)->String{
+        use std::fmt::Write as _;
+        if self.frames.len()!=SCOPE_FRAMES{return "ERROR scope warming".into();}
+        let mut reply=format!("OK scope-v1 {} ",self.cursor);
+        for channel in 0..2 {
+            if channel!=0 {reply.push(' ');}
+            // Signed max-magnitude pool of three actual even-projected
+            // samples per bin; 96 values per branch, outer edge to center.
+            for i in 0..96{
+                let mut chosen=0.0f64;
+                for j in i*3..i*3+3{
+                    let x=(self.frames[j][channel]+self.frames[SCOPE_FRAMES-1-j][channel])*0.5;
+                    if x.abs()>chosen.abs(){chosen=x;}
+                }
+                let bits=(chosen.clamp(-1.,1.) as f32).to_bits();
+                let _=write!(reply,"{bits:08x}");
+            }
+        }
+        reply
+    }
+}
+
 struct Block {
     capture:[u8;FRAMES*4],
     used:usize,
@@ -114,7 +153,7 @@ impl Block {
     fn pending(&self)->bool {
         self.send_offset<self.frames*4 || self.local_offset<self.frames*8
     }
-    fn encode(&mut self,stream:&mut Stream)->Result<(),String>{
+    fn encode_with_scope(&mut self,stream:&mut Stream,scope:&mut Scope)->Result<(),String>{
         if self.pending(){return Err("pending PCM block".into());}
         let n=self.used/4;
         if n==0{return Ok(());}
@@ -124,6 +163,7 @@ impl Block {
             *x=f32::from_le_bytes(self.capture[i*4..i*4+4].try_into().unwrap());
         }
         stream.render(&voice[..n],&mut out[..n]).map_err(err)?;
+        scope.push(&out[..n]);
         for (i,x) in out[..n].iter().enumerate(){
             self.send[i*4..i*4+4].copy_from_slice(&x.virtual_mic.to_le_bytes());
             self.local[i*8..i*8+4].copy_from_slice(&x.local_left.to_le_bytes());
@@ -147,6 +187,7 @@ pub struct Pcm {
     decoder:Option<WavDecoder>,
     normalization:Option<loudness_live::Library>,
     block:Block,
+    scope:Scope,
     graph_args:Vec<String>,
     check:Option<Owned>,
     check_started:Instant,
@@ -179,7 +220,7 @@ impl Pcm {
         if !result.status.success(){return Err(format!("PCM graph check: {}",String::from_utf8_lossy(&result.stderr)));}
         let now=Instant::now();
         Ok(Self{capture_child,send_child,local_child,input,send,local,
-            stream:Stream::new(Gains::default()),decoder:None,normalization,block:Block::new(),
+            stream:Stream::new(Gains::default()),decoder:None,normalization,block:Block::new(),scope:Scope{frames:std::collections::VecDeque::with_capacity(SCOPE_FRAMES),cursor:0},
             graph_args:names,check:None,check_started:now,last_check:now,
             last_input:now,last_send:now,last_local:now})
     }
@@ -222,6 +263,7 @@ impl Pcm {
             }
         }
     }
+    pub fn scope(&self)->String{self.scope.reply()}
     pub fn gains(&self)->String{
         let g=self.stream.requested();let e=self.stream.effective();
         format!("OK pcm=experimental voice={} local={} send={} master={} effective={:.6},{:.6},{:.6},{:.6} clock={} underruns={}",
@@ -273,7 +315,7 @@ impl Pcm {
                 Err(e) if transient(&e)=>break,
                 Err(e)=>return Err(err(e)),
             }
-            b.encode(&mut self.stream)?;
+            b.encode_with_scope(&mut self.stream,&mut self.scope)?;
         }
         if now-self.last_input>STALL || now-self.last_send>STALL || now-self.last_local>STALL{
             return Err("PCM transport stalled (capture or sink); stopped".into());
@@ -290,13 +332,30 @@ mod tests{
         let mut b=Block::new();let mut s=Stream::new(Gains::default());
         b.capture[..4].copy_from_slice(&0.25f32.to_le_bytes());
         b.capture[4..7].copy_from_slice(&[1,2,3]);b.used=7;
-        b.encode(&mut s).unwrap();
+        b.encode_with_scope(&mut s,&mut Scope::default()).unwrap();
         assert_eq!(b.frames,1);assert_eq!(b.used,3);
         assert_eq!(&b.capture[..3],&[1,2,3]);
         assert_eq!(f32::from_le_bytes(b.send[..4].try_into().unwrap()),0.2);
         assert_eq!(&b.local[..8],&[0;8]);
         assert_eq!(s.status().clock,1);
         assert!(b.encode(&mut s).is_err());
+    }
+    #[test]
+    fn scope_uses_signed_separate_post_limiter_branches(){
+        let mut s=Scope::default();
+        assert_eq!(s.reply(),"ERROR scope warming");
+        let x=Output{voice_send_pre:-0.5,music_send_pre:0.25,send_attenuation:0.5,..Output::default()};
+        s.push(&[x;SCOPE_FRAMES]);
+        let reply=s.reply();
+        let p:Vec<_>=reply.split_whitespace().collect();
+        assert_eq!(&p[..3],&["OK","scope-v1","576"]);
+        assert_eq!(p[3],"be800000".repeat(96));
+        assert_eq!(p[4],"3e000000".repeat(96));
+        assert!(reply.len()<2048);
+        s.push(&[Output::default();SCOPE_FRAMES+1]);
+        assert_eq!(s.frames.len(),SCOPE_FRAMES);
+        assert_eq!(s.cursor,1153);
+        assert_eq!(s.reply().split_whitespace().nth(3).unwrap(),"00000000".repeat(96));
     }
     #[test]
     fn partial_sink_writes_never_duplicate_bytes(){

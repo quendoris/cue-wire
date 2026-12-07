@@ -201,7 +201,8 @@ def lua_string(value:str)->str:
 def render_install(mapping:dict[str,str],token:str,ident:str)->str:
     validate_token(token)
     validate_token(ident)
-    entries=desired(mapping)
+    canonical=keymap.validate(mapping)
+    entries=desired(canonical)
     lines=[
         f"assert(_G.{GLOBAL} == nil, 'CueWire dynamic owner already exists')",
         f"local owner = {{ token = {lua_string(token)}, handles = {{}} }}",
@@ -210,7 +211,7 @@ def render_install(mapping:dict[str,str],token:str,ident:str)->str:
     # Panic FIRST, so startup is interruptible as early as possible.
     for action,chord,suffix in registrations(mapping):
         _,_,ignore=split(entries[action])
-        target=("double:"+action[-1] if mapping.get(action,"").lower().endswith(" x2") else action)
+        target=("double:"+action[-1] if canonical.get(action,"").endswith(" x2") else action)
         command=shlex.join([sys.executable,str(SCRIPT),"dispatch",ident,target])
         flags=("{ dont_inhibit = true, repeating = false, "
                +("ignore_mods = true, " if ignore else "")

@@ -175,6 +175,20 @@ class M7LiveTests(unittest.TestCase):
             self.assertIn("REFUSED",m.feed[-1])
         self.assertEqual(len(saved),1)
 
+    def test_double_tap_and_managed_single_are_staged_until_restart(self):
+        import cuewire_keymap as keymap
+        for managed,chord in ((False,"KP_4 x2"),(True,"F8"),(True,"KP_4 x2")):
+            with self.subTest(managed=managed,chord=chord):
+                m=ui.LiveModel(managed=managed)
+                with patch.object(keymap,"read_profile",return_value=keymap.defaults()), \
+                     patch.object(keymap,"save_profile") as save, \
+                     patch.object(live,"send_live",side_effect=AssertionError("no audio commands")), \
+                     patch.object(live,"read_live",side_effect=AssertionError("no runtime requested")):
+                    m.execute("bind cue:4 "+chord)
+                    save.assert_called_once()
+                    self.assertEqual(save.call_args.args[0]["cue:4"],chord)
+                    self.assertIn("restart managed --hotkeys session",m.feed[-1])
+
     def test_live_quit_needs_confirm_esc_and_stops_only_synthetic_owner(self):
         with SyntheticCuewireEngine() as stub,stub.environment():
             model=ui.LiveModel()

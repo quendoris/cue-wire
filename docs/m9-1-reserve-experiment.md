@@ -58,3 +58,41 @@ include path and explicit build guard. Run:
     cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tests/voice_m91_reserve0_selftest.c -o .audit/m9-native/reserve0-selftest
     .audit/m9-native/reserve0-selftest
 No native PipeWire compilation or physical test performed locally.
+
+
+## Physical checkpoint — zero reserve accepted for dry experiment
+
+First attempted run expired without source streaming, so no latency
+or PCM result. Second run supplied native and supervisor aggregate
+screenshots: both ok=true, fault=null, exact_pcm=true, correction
+disabled. Wall 120005370903 ns. Physical and virtual buffer sizes
+1024 throughout. Prearm discarded 345088 frames. Input 5412864,
+Python verified output 5412864, returned to pipe 5411072, native
+received 5410304, native published PCM 5409792. Unpublished tail
+3072 = 1792 not returned + 768 in return transport + 512 in
+native ring. Startup silence 4096 frames (four blocks), reserve
+0, ring peak 1536 frames, zero clock/flagged/no-buffer faults.
+Publication age count 5409792, min 62342591 ns, max 65900269 ns.
+Service 10572 calls, total 43722945529 ns, max 10990994 ns.
+Compared to M9.1d max age reduced 20199270 ns (23.46 percent).
+No active correction or full-path latency established. Consumer
+byte count and post-exit default/cleanup not supplied for this
+particular run. Native consumer_left=false; lifetime after consumer
+disconnect is not yet verified.
+
+## Next experiment — request 512-frame consumer latency
+
+Use exactly the same reserve-zero bridge and supervisor, no rebuild
+or DSP change. Same physical source, current virtual Node serial.
+Only change pw-record --latency=1024 to --latency=512; retain
+480000 sample target and explicit no-fallback policy. Requested
+latency is a suggestion, not guaranteed graph quantum. Check native
+input/output min/max frames, publication ages, startup/peak and
+faults, exact_pcm and consumer byte count. If graph remains 1024,
+do not claim a quantum improvement. If startup timeout or any
+starvation/clock fault, preserve strict checks and inspect report.
+No global quantum force or configuration edits. A smaller request
+may temporarily change scheduling for other streams. Keep 50 ms
+as full-path target, not a proven budget. Stop after the test and
+verify nodes removed/default unchanged. Future steps: full-path
+latency, bounded deadline fallback and Super+C teardown.

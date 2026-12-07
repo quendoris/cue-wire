@@ -452,7 +452,7 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
                  diag.OUTPUT_GOLD,True,maxlen=width)
     snapshot=work.scope_snapshot if work.meters is not None and now-work.scope_received<=meter.STALE_S else None
     raw=("VOICE / SEND (mixer) | RAW " if snapshot else "VOICE / RAW INPUT | ")+detail(voice)
-    music="MUSIC / SEND (mixer)" if snapshot else "MUSIC / SEND | N/A"
+    music="MUSIC / SEND (mixer)" if snapshot else "MUSIC / SEND (not isolated)  |  N/A"
     canvas.write(left,area.y+2,raw,(238,105,108),maxlen=width)
     if width>=len(raw)+len(music)+4:
         canvas.write(left+width-len(music),area.y+2,music,(105,162,244))

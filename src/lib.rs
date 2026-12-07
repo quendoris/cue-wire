@@ -12,6 +12,8 @@ Usage:
   cuewire run --mic NODE --monitor SINK --cue N=FILE [--cue N=FILE ...] [--latency-ms 25]
   cuewire run-pcm [same options as run; experimental scoped transport]
   cuewire run-pcm-normalized [same options; explicit pre-session track analysis]
+  cuewire run-e --python ABSOLUTE_PATH --mic ALSA_NODE --bridge PATH
+    (from repository root; experimental E dry transport; Ctrl+C stops)
   cuewire ctl play N | toggle N | stop | status | quit | gains | gain voice/local/send/master BASIS_POINTS | normalization [N]
 
 Terminal commands: play N, stop, status, quit. Ctrl+C / SIGTERM cleans owned nodes.

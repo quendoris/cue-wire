@@ -378,7 +378,9 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
         top=area.y+4
     height=max(0,bottom-top)
     if height>0:
-        if output is not None and output.frame_peaks:
+        if output is not None and output.folded:
+            diag.folded_wave(canvas,left,top,width,height,output.folded)
+        elif output is not None and output.frame_peaks:
             diag.standing_wave(canvas,left,top,width,height,output.frame_peaks)
         else:
             message=("[ meters on to measure output ]" if work.meters is None
@@ -387,7 +389,7 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
                          top+height//2,message,ui.MUTED,maxlen=width)
     # Never describe the gold envelope as the sum of two separately
     # measured branches: only the virtual source is actually measured.
-    footer="100ms / fixed -48..0 dBFS | no files | "+("normalization: query normalization" if work.live else "normalization OFF")
+    footer=("100ms / even PCM / linear FS | no files | " if output is not None and output.folded else "100ms / peak envelope | no files | ")+("normalization: query normalization" if work.live else "normalization OFF")
     canvas.write(left,bottom,footer,ui.MUTED,maxlen=width)
 
 

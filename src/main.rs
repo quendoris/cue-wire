@@ -9,6 +9,7 @@ use std::env;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{self, Child, Command, Stdio};
@@ -410,8 +411,33 @@ fn ctl(action:Control)->Result<(),String>{
     Ok(())
 }
 
+fn run_e(args:&[String])->Result<(),String>{
+    // Replace this process, do not introduce a second supervisor.
+    // Python argparse owns the remaining mode-specific arguments.
+    if args.len()<2 || args[0]!="--python" {
+        return Err("run-e requires --python ABSOLUTE_PATH first; then --mic NODE --bridge PATH".into());
+    }
+    let python=PathBuf::from(&args[1]);
+    if !python.is_absolute() || !python.is_file(){
+        return Err("--python must name an existing absolute executable path".into());
+    }
+    let script=PathBuf::from("tools/voice_m91_terminal.py");
+    if !script.is_file(){
+        return Err("run-e must be launched from the CueWire repository root".into());
+    }
+    let error=Command::new(python).arg(script).args(&args[2..]).exec();
+    Err(format!("cannot exec E supervisor: {error}"))
+}
+
 fn main(){
     let args:Vec<String>=env::args().skip(1).collect();
+    if args.first().map(String::as_str)==Some("run-e"){
+        if let Err(e)=run_e(&args[1..]){
+            eprintln!("cuewire: {e}");
+            process::exit(2);
+        }
+        return;
+    }
     let result=match parse(&args){
         Ok(Action::Help)=>{print!("{HELP}");Ok(())},
         Ok(Action::Doctor)=>doctor(),

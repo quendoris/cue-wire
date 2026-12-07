@@ -35,6 +35,9 @@ struct session {
     uint8_t pending[4096+1040];
     size_t pending_n;
     uint64_t capture_packets,wet_packets;
+    uint64_t render_attempts,last_request,last_ready,last_inflight,last_pending;
+    uint64_t first_pcm_ready,min_pcm_ready,min_pcm_remaining;
+    bool last_render_started;
     bool armed,stopping,timed_out,interrupted,consumer_left,have_tick;
     const char *fault;
     uint64_t prearm_frames,input_blocks,output_blocks,prev_tick,prev_n;
@@ -192,8 +195,27 @@ static void process_output(struct endpoint *e,struct pw_buffer *b)
     s->armed=true;
     if(!drain_wet(s)){stop(s,"invalid or closed E return pipe");return;}
     uint64_t a=s->ring.out;
+    s->render_attempts++;
+    s->last_request=n;
+    s->last_ready=s->ring.in-s->ring.out;
+    s->last_inflight=s->sent-s->ring.in;
+    s->last_pending=s->pending_n;
+    s->last_render_started=s->ring.started;
     enum bridge_result r=bridge_render(&s->ring,d->data,(uint32_t)n);
-    if(r==BRIDGE_FAULT){stop(s,"source ring starvation or startup timeout");return;}
+    if(r==BRIDGE_FAULT){
+        stop(s,s->last_render_started?"source ring starvation":"source startup timeout");
+        return;
+    }
+    if(r==BRIDGE_PCM){
+        uint64_t remain=s->ring.in-s->ring.out;
+        if(!s->last_render_started){
+            s->first_pcm_ready=s->last_ready;
+            s->min_pcm_ready=s->last_ready;
+            s->min_pcm_remaining=remain;
+        }
+        if(s->last_ready<s->min_pcm_ready)s->min_pcm_ready=s->last_ready;
+        if(remain<s->min_pcm_remaining)s->min_pcm_remaining=remain;
+    }
     d->chunk->offset=0;d->chunk->stride=2;d->chunk->size=(uint32_t)(2*n);
     d->chunk->flags=r==BRIDGE_START?SPA_CHUNK_FLAG_EMPTY:0;b->size=n;
     if(pw_stream_queue_buffer(e->stream,b)<0){stop(s,"source queue failed");return;}
@@ -333,6 +355,15 @@ cleanup:
     U64("capture_packets",s.capture_packets);U64("wet_packets",s.wet_packets);
     U64("publication_age_count",s.age_count);U64("publication_age_min_ns",s.age_min);
     U64("publication_age_max_ns",s.age_max);
+    U64("render_attempts",s.render_attempts);
+    U64("last_render_request_frames",s.last_request);
+    U64("last_render_ready_frames",s.last_ready);
+    U64("last_render_inflight_frames",s.last_inflight);
+    U64("last_render_pending_bytes",s.last_pending);
+    BOOL("last_render_already_started",s.last_render_started);
+    U64("first_pcm_ready_frames",s.first_pcm_ready);
+    U64("min_pcm_ready_frames",s.min_pcm_ready);
+    U64("min_pcm_remaining_frames",s.min_pcm_remaining);
 #undef BOOL
 #undef U64
     printf(",\n  \"dsp_enabled\":true,\n  \"live_ready\":false\n}\n");

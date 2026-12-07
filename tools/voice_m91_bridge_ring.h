@@ -4,7 +4,12 @@
 #include <stdbool.h>
 #include <string.h>
 #define BRIDGE_CAP 8192u
+#ifndef BRIDGE_RESERVE
 #define BRIDGE_RESERVE 1024u
+#endif
+#if BRIDGE_RESERVE < 0 || BRIDGE_RESERVE >= BRIDGE_CAP
+#error Invalid bridge reserve
+#endif
 #define BRIDGE_START_LIMIT 8u
 struct bridge_ring {
     uint8_t bytes[2*BRIDGE_CAP];
@@ -47,6 +52,9 @@ static enum bridge_result bridge_render(struct bridge_ring *r,uint8_t *dst,uint3
     return BRIDGE_PCM;
 }
 #ifdef CUEWIRE_BRIDGE_SELFTEST
+#if BRIDGE_RESERVE != 1024u
+#error Original selftest requires default reserve; use reserve selftest for alternatives
+#endif
 #include <assert.h>
 #include <stdio.h>
 int main(void)

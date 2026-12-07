@@ -55,6 +55,8 @@ def defaults()->dict[str,str]:
 def parse_key(value:str)->str:
     if not isinstance(value,str) or len(value)>80:
         raise KeymapError("Invalid or overly long key name")
+    double=value.upper().endswith(' X2')
+    if double:value=value[:-3].rstrip()
     # No string is inserted into Lua except this closed, ASCII-only grammar.
     chunks=[p.strip().upper() for p in value.split("+")]
     if not chunks or any(not p or not re.fullmatch(r"[A-Z0-9_]+",p) for p in chunks):
@@ -73,7 +75,11 @@ def parse_key(value:str)->str:
     if key=="C" and "SUPER" in mods:
         raise KeymapError("Super+C emergency is protected and cannot be reassigned")
     ordered=[m for m in MOD_ORDER if m in mods]
-    return " + ".join([*ordered,canonical])
+    return " + ".join([*ordered,canonical])+(" x2" if double else "")
+
+
+def chord_of(binding:str)->str:
+    return binding[:-3] if binding.endswith(" x2") else binding
 
 
 def validate(mapping:dict[str,str])->dict[str,str]:
@@ -85,18 +91,21 @@ def validate(mapping:dict[str,str])->dict[str,str]:
         if not isinstance(key,str):
             raise KeymapError("Key must be a string")
         combo=parse_key(key)
-        base=combo.split(" + ")[-1]
+        if action=="stop" and combo.endswith(" x2"):
+            raise KeymapError("Stop must remain immediate")
+        chord=chord_of(combo)
+        base=chord.split(" + ")[-1]
         for previous,owner in taken.items():
             prev_base=previous.split(" + ")[-1]
             # An unmodified NumPad bind uses ignore_mods=true.
             # Therefore it also captures combinations with Shift/Ctrl/Alt,
             # even though those chord strings are different.
-            if (combo==previous or
+            if (chord==previous or
                 (base==prev_base and
-                 (previous in KEYS or combo in KEYS))):
+                 (previous in KEYS or chord in KEYS))):
                 raise KeymapError(
                     f"Conflict: {action} and {owner} overlap on {base}")
-        taken[combo]=action
+        taken[chord]=action
         canonical[action]=combo
     return canonical
 
@@ -167,6 +176,8 @@ def digest(mapping:dict[str,str])->str:
 def render_lua(mapping:dict[str,str])->str:
     """Safe codegen from restricted keys/actions; no io or input capture in Lua."""
     canonical=validate(mapping)
+    if any(v.endswith(" x2") for v in canonical.values()):
+        raise KeymapError("Double taps require managed --hotkeys, not static Lua")
     bin_path=ROOT/"target/release/cuewire"
     emergency=ROOT/"tools/cuewire_scope.sh"
     for p in (bin_path,emergency):
@@ -247,7 +258,7 @@ def conflicts(mapping:dict[str,str],existing:list[dict])->list[str]:
     desired=validate(mapping)
     key_bases={}
     for action,combo in desired.items():
-        key_bases.setdefault(combo.split(" + ")[-1].upper(),[]).append(action)
+        key_bases.setdefault(chord_of(combo).split(" + ")[-1].upper(),[]).append(action)
     key_bases.setdefault("C",[]).append("emergency Super+C")
     hazards=[]
     for b in existing:
@@ -278,6 +289,8 @@ def missing_installed(mapping:dict[str,str],existing:list[dict])->list[str]:
     whose compositor omits bind descriptions reports NOT VERIFIED.
     """
     canonical=validate(mapping)
+    if any(v.endswith(" x2") for v in canonical.values()):
+        raise KeymapError("Double taps require managed --hotkeys verification")
     expected={**canonical,"emergency":"SUPER + C"}
     bit={"SHIFT":1,"CTRL":4,"ALT":8,"SUPER":64}
     missing=[]

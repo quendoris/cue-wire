@@ -133,8 +133,20 @@ def standing_wave(canvas:ui.Canvas,x:int,y:int,width:int,height:int,
                         ui.blend(bg,OUTPUT_GOLD,alpha),bold=False)
 
 
+# Fixed display-only companding: quiet signals remain visible without
+# flattening loud music at a large fixed linear gain.
+FOLD_DISPLAY_K = 1000.0
+
+
+def folded_display_amplitude(value:float)->float:
+    """Odd, monotonic display mapping; zero stays zero, +/-1 stay +/-1."""
+    magnitude=min(1.0,abs(value))
+    return math.copysign(math.log1p(FOLD_DISPLAY_K*magnitude)/
+                         math.log1p(FOLD_DISPLAY_K),value)
+
+
 def folded_masks(half:tuple[float,...],width:int,height:int)->tuple[tuple[int,...],...]:
-    """Signed even projection, fixed linear full-scale, no temporal animation.
+    """Signed even projection, fixed signed-log scale, no temporal animation.
 
     Each half-column selects the largest absolute measured projected
     sample in its spatial bin (sign retained); mirrored exactly.
@@ -149,7 +161,7 @@ def folded_masks(half:tuple[float,...],width:int,height:int)->tuple[tuple[int,..
     points=left+left[::-1]
     rows=[[0]*width for _ in range(height)]
     for i,v in enumerate(points):
-        y=round((1-max(-1.,min(1.,v)))*(4*height-1)/2)
+        y=round((1-folded_display_amplitude(v))*(4*height-1)/2)
         rows[y//4][i//2]|=DOTS[i%2][y%4]
     return tuple(tuple(row) for row in rows)
 

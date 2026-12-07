@@ -122,3 +122,65 @@ supervisor reports, actual quantum range and cleanup. No code change,
 no extra reserve, no global settings. If starvation recurs during
 active consumption, instrument failing request and ring occupancy
 before deciding a remedy. The 50 ms full-path goal remains unverified.
+
+
+## M9.1e-r2 — starvation during active consumption
+
+Operator screenshot: native failed before timer, source streaming,
+consumer_left=false. Input 31232, returned 28416, published 28160,
+unpublished tail 3072. Ring remaining 256, unreturned 2816.
+All recorded successful input/output blocks were 512 frames;
+the failing request size itself was not recorded. Startup 3072
+frames in six blocks, reserve 0, peak 1024. Publication age min
+52392413 ns, max 53203746 ns, count 28160. No clock/flagged/no-buffer
+faults. Consumer received 63488 bytes and exit 1, reporting target
+not found, consistent with native node removal after failure.
+The longer consumer target rules out its planned sample-count
+completion as a necessary cause. No full exact-PCM result.
+Investigate insufficient ready PCM, not simply consumer shutdown.
+
+## M9.1e-r3 — partial reserve and diagnostic instrumentation
+
+Keep E unchanged and no live correction. Native bridge reports the
+last render attempt's requested frames, ready frames, sent minus
+returned frames (including algorithmic context and transport),
+pending parser bytes and whether PCM output was already started.
+Also report first PCM ready count and minimum pre/post-render ready
+counts over successful PCM render calls. Distinguish startup timeout
+from post-start starvation. Counters are aggregate, no audio trace.
+Native blob 51c7553732715df980c243bb75e3e1ba7ae4a0d4.
+No alteration of the ring policy itself. Compile separate
+BRIDGE_RESERVE=256 binary, preserving previous binaries. 256 frames
+is 5.333 ms of nominal PCM; the startup threshold can delay the
+first publication by an entire graph cycle, not exactly 5.333 ms.
+Not a proven real-world fix. No inserted post-start silence,
+no clock/routing changes, no automatic restart.
+
+New standalone tests use the exact unchanged ring header blob
+0b97e0c5c2609a6d64a3699ddc39dab99e2de604. Test source blob
+5108ba517144cb6b4ddec5fd087276ae96e56cec verified after upload.
+Both reserve 0 and 256 variants compiled and passed locally with
+-Wall -Wextra -Werror, and separately with UBSan. Synthetic
+512-frame requests with initially 512 then 256 ready frames
+reproduce starvation for reserve 0. Reserve 256 waits one extra
+request and passes 1024512 exact output frames with alternating
+768/256 returned frames, then correctly faults when input stops.
+This is a constructed schedule, not a replay of actual PipeWire
+or a bound on DSP scheduling jitter. Native translation unit
+not compiled locally (development headers unavailable).
+
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tests/voice_m91_reserve_jitter_selftest.c -o .audit/m9-native/jitter-r0
+    .audit/m9-native/jitter-r0
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=256 tests/voice_m91_reserve_jitter_selftest.c -o .audit/m9-native/jitter-r256
+    .audit/m9-native/jitter-r256
+    cc -std=gnu11 -O2 -Wall -Wextra -DBRIDGE_RESERVE=256 tools/voice_m91_pw_e_bridge.c $(pkg-config --cflags --libs libpipewire-0.3) -o .audit/m9-native/pw-e-bridge-r256
+
+Repeat r2 protocol: bridge 30 s, consumer 60 s sample target,
+45 s timeout and latency=512; fresh explicit serials and no
+fallback. Native and supervisor must complete successfully, check
+exact_pcm and actual quantum, publication ages and terminal counts.
+Inspect last_render_* on failure. Consumer may exit nonzero after
+normal native removal. If stable, repeat under longer load before
+acceptance. If not, prioritize coordinate-safe dry deadline fallback
+rather than endlessly increasing the reserve. Full 50 ms target
+and Super+C still pending. No audio or event details committed.

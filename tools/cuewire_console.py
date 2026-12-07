@@ -101,7 +101,7 @@ def operator_command(value: str) -> tuple[str, str | None]:
     command = value.strip()
     if command in ("status", "stop", "quit", "gains", "scope", "normalization") or re.fullmatch(r"normalization [0-9]",command,flags=re.ASCII):
         return ("remote", command)
-    if re.fullmatch(r"(?:play|toggle) [0-9]", command, flags=re.ASCII):
+    if re.fullmatch(r"(?:play|toggle|tap) [0-9]", command, flags=re.ASCII):
         return ("remote", command)
     gain = re.fullmatch(r"gain (voice|local|send|master) ([0-9]{1,5})", command, flags=re.ASCII)
     if gain and int(gain[2]) <= 10000:

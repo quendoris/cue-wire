@@ -77,3 +77,40 @@ bypass ratio and age; repeat longer if successful. If no bypass
 occurs, physical success does not exercise miss recovery; later
 controlled worker-delay injection may be useful. No full 50 ms
 claim. Check default source and node removal separately.
+
+
+## Physical deadline checkpoint and operator decision
+
+Operator supplied screenshot of the 30 s run at requested 512-frame
+consumer latency and zero reserve. Supervisor ok=true, exact_pcm=true,
+1430016 input/output samples, 2793 input packets, 5586 E output
+blocks, wall 30019329082 ns. Python returned 1427968 frames to pipe,
+2048 verified but not returned. Native publication 1427456 frames =
+1426944 E frames + 512 original bypass frames. One bypass block;
+512 late returned frames discarded, 512 returned frames remain.
+Raw tail 2560 = 1430016 - 1427456. Native PCM mismatch and raw
+deadline fault both false; no flagged input, clock or no-buffer faults.
+Publication age min 52638419 ns, max 53894234 ns. Consumer received
+2861056 bytes and exit 1 after source removal, consistent with the
+intentional longer consumer protocol. Native report beginning not
+visible; supervisor success requires native exit zero. No independent
+consumer byte identity or physical end-to-end delay measurement.
+This exercises a genuine deadline miss with exact dry output.
+Bypass share 512/1427456 (approximately 0.0359 percent).
+
+Operator explicitly prioritizes reliable sound and natural voice over
+the 50 ms target; return to observed 1024-frame graph operation,
+zero startup reserve, and approximately 64 ms internal residence
+(62.342591..65.900269 ms in accepted strict M9.1e run). This is
+a measured baseline, not a hard full-path latency guarantee.
+Do not force global quantum, tune to a particular keyboard, shrink
+analysis windows, or add reserves just to chase a latency number.
+Preserve strict pw-e-bridge-r0 as the proven dry baseline. Preserve
+deadline bridge as a separate candidate for defensive continuity
+at requested consumer latency 1024; its live operation at that
+quantum has not yet been validated. One finite confirmation at
+1024 with consumer remaining attached until native timer, then
+proceed to explicit active processing and Super+C lifecycle tests.
+No active correction authorized yet; exact-dry substitution does
+not establish click-free active wet/dry switching. No code change,
+no automatic restart, persistent settings, or default-device changes.

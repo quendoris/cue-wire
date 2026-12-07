@@ -45,3 +45,16 @@ reports, consumer count and post-exit device check. Native and
 supervisor success, exact_pcm, and terminal count consistency
 required. Do not ignore a failure. No tests run on the native
 hardware by the assistant. 50 ms full-path target not demonstrated.
+
+## Local ring verification
+
+Reconstructed header verified by Git blob
+0b97e0c5c2609a6d64a3699ddc39dab99e2de604. Default selftest
+passed with -Wall -Wextra -Werror. Zero-reserve test passed with
+same warnings and UBSan, 1024000 input/output frames exact,
+wrapped source offset, ring peak 1024, starvation fault latched.
+Test committed as tests/voice_m91_reserve0_selftest.c with adjusted
+include path and explicit build guard. Run:
+    cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tests/voice_m91_reserve0_selftest.c -o .audit/m9-native/reserve0-selftest
+    .audit/m9-native/reserve0-selftest
+No native PipeWire compilation or physical test performed locally.

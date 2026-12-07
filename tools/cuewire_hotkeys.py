@@ -98,7 +98,7 @@ def render_lua(items):
     lines=[
         "-- CueWire LUA binding fragment, generated read-only.",
         "-- Static default bindings; for remapping use tools/cuewire_keymap.py.",
-        "-- The tool does NOT call hyprctl eval or modify the user config.",
+        "-- Read-only generator; no compositor commands or config changes.",
         "-- Super+C requires tools/cuewire_scope.sh run.",
         "-- ignore_mods accepts held movement/modifier keys.",
         "-- Game keys are NOT observed by CueWire; Hyprland dispatches binds.",

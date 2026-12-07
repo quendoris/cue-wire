@@ -172,3 +172,50 @@ def folded_wave(canvas:ui.Canvas,x:int,y:int,width:int,height:int,
         for dx,bits in enumerate(row):
             if bits and 0<=x+dx<canvas.width and 0<=y+dy<canvas.height:
                 canvas.cell(x+dx,y+dy,chr(0x2800+bits),OUTPUT_GOLD)
+
+
+VOICE_RED=(238,105,108)
+MUSIC_BLUE=(105,162,244)
+
+
+def edge_window(u:float)->float:
+    """Fixed spatial taper; 6% residual measured signal at outer edge."""
+    t=max(0.,min(1.,(u-.60)/.40))
+    return .06+.94*(.5+.5*math.cos(math.pi*t))
+
+
+def layer_masks(half:tuple[float,...],width:int,height:int)->tuple[tuple[int,...],...]:
+    if width<=0 or height<=0:return ()
+    if not half:return tuple((0,)*width for _ in range(height))
+    if not all(math.isfinite(x) for x in half):raise ValueError("nonfinite projection")
+    n=len(half)
+    def warp(u):
+        # 90% of measured half-window in central 78% of the screen.
+        return .90*u/.78 if u<=.78 else .90+.10*(u-.78)/.22
+    left=[]
+    for i in range(width):
+        u=1-i/width
+        v=1-(i+1)/width
+        a=min(n-1,max(0,int(n*(1-warp(u)))))
+        b=min(n,max(a+1,int(n*(1-warp(v)))))
+        x=max(half[a:b],key=abs)
+        left.append(folded_display_amplitude(x)*edge_window((u+v)*.5))
+    rows=[[0]*width for _ in range(height)]
+    for i,value in enumerate(left+left[::-1]):
+        y=round((1-value)*(4*height-1)/2)
+        rows[y//4][i//2]|=DOTS[i%2][y%4]
+    return tuple(tuple(row) for row in rows)
+
+
+def layered_wave(canvas:ui.Canvas,x:int,y:int,width:int,height:int,
+                 voice:tuple[float,...],music:tuple[float,...],output:tuple[float,...])->None:
+    # A terminal cell supports one foreground color. Gold wins collisions;
+    # do not merge red/blue dots into the measured gold contour.
+    for half,color in ((voice,VOICE_RED),(music,MUSIC_BLUE),(output,OUTPUT_GOLD)):
+        for dy,row in enumerate(layer_masks(half,width,height)):
+            for dx,bits in enumerate(row):
+                if not bits or not (0<=x+dx<canvas.width and 0<=y+dy<canvas.height):continue
+                u=abs((dx+.5)/width*2-1)
+                bg=canvas.cells[y+dy][x+dx].bg
+                alpha=.20+.80*edge_window(u)
+                canvas.cell(x+dx,y+dy,chr(0x2800+bits),ui.blend(bg,color,alpha))

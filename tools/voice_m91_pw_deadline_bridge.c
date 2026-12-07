@@ -18,7 +18,7 @@
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/buffer/meta.h>
-#include "voice_m92_startup.h"
+#include "voice_m92_active.h"
 
 struct session;
 struct endpoint {
@@ -31,6 +31,8 @@ struct session {
     struct endpoint input,source;
     struct bridge_ring ring,raw;
     struct deadline_stats deadline;
+    struct active_stats active_stats;
+    bool acoustic;
     int pcm_fd;
     uint64_t sent,stamp[BRIDGE_CAP],age_count,age_min,age_max;
     uint8_t pending[4096+1040];
@@ -58,7 +60,7 @@ static void state(void *data,enum pw_stream_state old,enum pw_stream_state now,c
     if(s->stopping)return;
     if(now==PW_STREAM_STATE_PAUSED || now==PW_STREAM_STATE_STREAMING){
         if(!e->registered && e->output)
-            fprintf(stderr,"CueWire E dry source registered; explicit consumer required\n");
+            fprintf(stderr,"CueWire %s source registered; explicit consumer required\n",s->acoustic?"F acoustic":"E dry");
         e->registered=true;
     }
     if(now==PW_STREAM_STATE_STREAMING)e->streaming=true;
@@ -204,7 +206,8 @@ static void process_output(struct endpoint *e,struct pw_buffer *b)
     s->last_inflight=s->sent-s->ring.in;
     s->last_pending=s->pending_n;
     s->last_render_started=s->raw.started;
-    enum bridge_result r=s->foreground?
+    enum bridge_result r=s->acoustic?
+        active_render(&s->ring,&s->raw,&s->deadline,&s->active_stats,d->data,(uint32_t)n):s->foreground?
         foreground_render(&s->ring,&s->raw,&s->deadline,d->data,(uint32_t)n):
         deadline_render(&s->ring,&s->raw,&s->deadline,d->data,(uint32_t)n);
     if(r==BRIDGE_FAULT){
@@ -271,7 +274,7 @@ static bool connect_endpoint(struct endpoint *e,const char *serial)
     if(e->output)
         p=pw_properties_new(PW_KEY_MEDIA_TYPE,"Audio",PW_KEY_MEDIA_CATEGORY,"Capture",
             PW_KEY_MEDIA_CLASS,"Audio/Source",PW_KEY_NODE_NAME,name,
-            PW_KEY_NODE_DESCRIPTION,"CueWire E (dry validation)",
+            PW_KEY_NODE_DESCRIPTION,s->acoustic?"CueWire F (acoustic)":"CueWire E (dry validation)",
             "node.virtual","true","node.autoconnect","false","priority.session","1",NULL);
     else
         p=pw_properties_new(PW_KEY_MEDIA_TYPE,"Audio",PW_KEY_MEDIA_CATEGORY,"Capture",
@@ -303,11 +306,13 @@ static bool serial_ok(const char *s)
 }
 int main(int argc,char **argv)
 {
-    if(argc!=4 || !serial_ok(argv[1])){
-        fprintf(stderr,"usage: %s PHYSICAL_OBJECT_SERIAL seconds(0=foreground,10..120) SUPERVISOR_PID\n",argv[0]);return 2;
+    if((argc!=4 && argc!=5) || !serial_ok(argv[1]) ||
+       (argc==5 && strcmp(argv[4],"--acoustic"))){
+        fprintf(stderr,"usage: %s PHYSICAL_OBJECT_SERIAL seconds(0=foreground,10..120) SUPERVISOR_PID [--acoustic]\n",argv[0]);return 2;
     }
     char *end=NULL;long seconds=strtol(argv[2],&end,10);
     if(end==argv[2] || *end || (seconds!=0 && (seconds<10 || seconds>120)))return 2;
+    if(argc==5 && seconds!=0)return 2;
     char *pid_end=NULL;
     long parent=strtol(argv[3],&pid_end,10);
     if(*pid_end || parent<=1 || parent!=getppid() ||
@@ -324,7 +329,7 @@ int main(int argc,char **argv)
     signal(SIGPIPE,SIG_IGN);
     if(seconds)alarm((unsigned)seconds+5);
     pw_init(NULL,NULL);
-    struct session s={.pcm_fd=fd,.foreground=seconds==0};
+    struct session s={.pcm_fd=fd,.foreground=seconds==0,.acoustic=argc==5};
     s.input.s=s.source.s=&s;s.source.output=true;
     s.loop=pw_main_loop_new(NULL);
     if(!s.loop){pw_deinit();return 2;}
@@ -358,7 +363,7 @@ cleanup:
     BOOL("source_registered",s.source.registered);BOOL("capture_streaming",s.input.streaming);
     BOOL("source_streaming",s.source.streaming);BOOL("consumer_left",s.consumer_left);
     BOOL("timed_out",s.timed_out);BOOL("interrupted",s.interrupted);
-    BOOL("foreground",s.foreground);
+    BOOL("foreground",s.foreground);BOOL("correction_enabled",s.acoustic);
     U64("prearm_discarded_frames",s.prearm_frames);
     U64("input_frames",s.sent);U64("returned_frames",s.ring.in);U64("output_pcm_frames",s.raw.out);
     U64("unpublished_tail_frames",s.sent-s.raw.out);
@@ -394,6 +399,9 @@ cleanup:
     U64("dry_bypass_blocks",s.deadline.dry_blocks);
     U64("discarded_return_frames",s.deadline.discarded_return_frames);
     U64("returned_ring_remaining_frames",s.ring.in-s.ring.out);
+    U64("active_changed_frames",s.active_stats.changed);
+    U64("active_tapered_frames",s.active_stats.tapered);
+    BOOL("native_exact_comparison_enabled",!s.acoustic);
     BOOL("native_pcm_mismatch",s.deadline.mismatch);
     BOOL("raw_deadline_fault",s.deadline.raw_fault);
 #undef BOOL

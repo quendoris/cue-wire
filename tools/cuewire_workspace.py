@@ -9,6 +9,8 @@ four independent, measurable gain stages. Demo changes are in-memory only.
 from __future__ import annotations
 
 import os
+import json
+import stat
 from pathlib import Path
 import re
 import textwrap
@@ -25,6 +27,7 @@ import cuewire_console as protocol
 TABS=("Overview","Devices","Bindings","Library","Mixer","Diagnostics")
 GAIN_NAMES=("Voice","Music local","Music send","Master send")
 MAX_ENTRIES=512
+FOLDER_PROFILE=keymap.DIRECTORY/"cuewire-library-folder-v1.json"
 
 
 def display(value:object)->str:
@@ -46,6 +49,35 @@ def scan_wavs(folder:str)->tuple[Path,...]:
             if entry.name.lower().endswith(".wav") and entry.is_file(follow_symlinks=False):
                 found.append(Path(entry.path))
     return tuple(sorted(found,key=lambda p:(p.name.casefold(),p.name)))
+
+
+def read_folder()->str:
+    keymap.private_directory()
+    try:meta=FOLDER_PROFILE.lstat()
+    except FileNotFoundError:return ""
+    if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid()
+            or meta.st_mode&0o777!=0o600 or meta.st_size>16384):
+        raise ValueError("Unsafe library folder profile")
+    data=json.loads(FOLDER_PROFILE.read_text(encoding="utf-8"))
+    if (not isinstance(data,dict) or set(data)!={"schema","folder"}
+            or data["schema"]!="cuewire-library-folder-v1"
+            or not isinstance(data["folder"],str) or not Path(data["folder"]).is_absolute()):
+        raise ValueError("Invalid library folder profile")
+    return data["folder"]
+
+
+def save_folder(folder:str)->None:
+    scan_wavs(folder)
+    keymap.atomic_private(FOLDER_PROFILE,json.dumps(
+        {"schema":"cuewire-library-folder-v1","folder":folder},
+        ensure_ascii=True,indent=2)+"\n")
+
+
+def free_slots(files,occupied):
+    """Deterministically fill free slots with unassigned files; no overwrite."""
+    used=set(occupied.values())
+    available=(p for p in files if p not in used)
+    return dict(zip((n for n in range(10) if n not in occupied),available))
 
 
 def cue_number(model:ui.Model)->int|None:
@@ -70,6 +102,7 @@ class Workspace:
         self.files:tuple[Path,...]=()
         self.staged:dict[int,Path]={}
         self.saved_next:dict[int,Path]={}
+        self.library_loaded=False
         # Only the managed launcher knows the exact paths given to Rust.
         # Do not infer active filenames from an edited next-session profile.
         self.running_cues={int(v[0]):Path(v[2:]) for v in cues
@@ -147,6 +180,15 @@ class Workspace:
         self.scroll=0
         if self.tab==2:
             self.refresh_mapping()
+        if self.tab==3 and self.live and not self.library_loaded:
+            self.library_loaded=True
+            try:
+                folder=read_folder()
+                if folder:
+                    self.files=scan_wavs(folder)
+                    self.folder=folder
+            except (ValueError,OSError,keymap.KeymapError) as exc:
+                self.model.add("LIBRARY NOT LOADED: "+display(exc)[:72])
 
     def command(self,command:str)->bool:
         """Handle workspace commands only. Original dock/history remain intact."""
@@ -175,7 +217,7 @@ class Workspace:
         if entered=="library" or entered.startswith("library "):
             self.switch(3)
             if entered=="library":
-                m.add("library /absolute/music/folder | slot 4 1 | save library")
+                m.add("library /absolute/music/folder | save folder | slots auto | slot 4 1 | save library")
             elif not self.live:
                 m.add("DEMO: sample library only; no directory was accessed")
             else:
@@ -187,6 +229,34 @@ class Workspace:
                     m.add(f"Library: {len(files)} WAV files; nothing played")
                 except (ValueError,OSError) as exc:
                     m.add("REFUSED LIBRARY: "+display(exc)[:72])
+            return True
+        if entered=="save folder":
+            self.switch(3)
+            if not self.live:
+                m.add("DEMO: folder kept in memory only")
+            elif not self.folder:
+                m.add("REFUSED: select library folder first")
+            else:
+                try:
+                    save_folder(self.folder)
+                    m.add("Saved local folder; loaded when Library opens")
+                except (ValueError,OSError,keymap.KeymapError) as exc:
+                    m.add("REFUSED FOLDER: "+display(exc)[:72])
+            return True
+        if entered=="slots auto":
+            self.switch(3)
+            try:
+                occupied=dict(self.running_cues)
+                if self.live:
+                    import cuewire_session as session
+                    occupied.update({int(v[0]):Path(v[2:]) for v in session.private_profile_cues()})
+                occupied.update(self.saved_next)
+                occupied.update(self.staged)
+                assignments=free_slots(self.files,occupied)
+                self.staged.update(assignments)
+                m.add(f"STAGED {len(assignments)} free slots; save library to persist")
+            except (RuntimeError,OSError,ValueError) as exc:
+                m.add("REFUSED AUTO: "+display(exc)[:72])
             return True
         if entered.startswith("slot "):
             parts=entered.split()
@@ -305,14 +375,15 @@ class Workspace:
                     "No device, route or default is changed by this view."]
         if self.tab==2:
             return ["LOCAL keymap / registered state NOT verified",
-                    "bind cue:4 F8 | unbind cue:4 | keys cue:4",
+                    "bind cue:4 F8 | bind cue:4 KP_4 x2 | unbind cue:4",
                     *([self.keymap_error] if self.keymap_error else []),
                     *[f"{a:<8} {self.mapping.get(a,'unassigned')}" for a in keymap.ACTIONS],
                     "PANIC    SUPER+C (protected)",
                     "Global registration/cleanup: separate acceptance gate."]
         if self.tab==3:
             return ["Library / "+(self.folder or "no folder connected"),
-                    "library /absolute/path | slot 4 1 | save library",
+                    "library /absolute/path | save folder | slots auto",
+                    "slot 4 1 | save library",
                     "WAV only; bounded top-level scan, no playback during scan.",
                     "NEXT SESSION: staged assignments do not change the live engine.",
                     *[f"RUN {n} -> {p.name}" for n,p in sorted(self.running_cues.items())],

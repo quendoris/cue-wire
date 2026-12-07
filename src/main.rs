@@ -270,6 +270,7 @@ impl Supervisor {
                 ),false
             ),
             Control::Normalization(slot)=>(self.pcm.as_ref().map_or_else(||"OK normalization=off mode=raw".into(),|p|p.normalization(slot)),false),
+            Control::Scope=>(self.pcm.as_ref().map_or_else(||"ERROR scope unavailable in RAW".into(),|p|p.scope()),false),
             Control::Gains=>(self.pcm.as_ref().map_or_else(||"ERROR PCM gains unavailable in RAW".into(),|p|p.gains()),false),
             Control::Gain(name,value)=>{
                 let result=match self.pcm.as_mut(){Some(p)=>p.gain(&name,value),None=>Err("PCM gains unavailable in RAW".into())};
@@ -374,7 +375,7 @@ fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
     while !ended && !INTERRUPTED.load(Ordering::SeqCst){
         if let Err(e)=manager.poll(){runtime_error=Some(e);break;}
         for message in [rx.try_recv().ok(),in_rx.try_recv().ok()].into_iter().flatten(){
-            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Normalization(_));
+            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Scope|Control::Normalization(_));
             let (response,quit)=manager.apply(message.command);
             if let Some(answer)=message.answer {let _=answer.send(response.clone());}
             if !quiet {println!("[cuewire] {response}");}
@@ -400,6 +401,7 @@ fn ctl(action:Control)->Result<(),String>{
         Control::Quit=>"quit".into(),
         Control::Help=>"help".into(),
         Control::Gains=>"gains".into(),
+        Control::Scope=>"scope".into(),
         Control::Gain(name,value)=>format!("gain {name} {value}"),
         Control::Normalization(slot)=>slot.map_or_else(||"normalization".into(),|n|format!("normalization {n}"))
     };

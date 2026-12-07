@@ -47,6 +47,40 @@ def dbfs(value:float)->float:
     return 20*math.log10(value) if value>0 else -math.inf
 
 
+
+def folded_frame(samples)->tuple[float,...]:
+    """Measured even part of a short, optionally phase-triggered window.
+
+    Decimated correlation is only a display pitch cue, not an audio filter.
+    For unreliable periodicity keep a fixed 12 ms window. No normalization.
+    """
+    step=8
+    coarse=samples[::step]
+    tail=coarse[-240:]
+    energy=math.fsum(x*x for x in tail)
+    period=0
+    if energy>1e-12:
+        scores=[]
+        for lag in range(5,76):
+            other=coarse[-240-lag:-lag]
+            e=math.fsum(x*x for x in other)
+            scores.append(math.fsum(x*y for x,y in zip(tail,other))/math.sqrt(energy*e) if e>1e-12 else 0.)
+        best=max(scores)
+        if best>=.8:
+            for i in range(1,len(scores)-1):
+                if scores[i]>=max(.8,best-.04) and scores[i]>=scores[i-1] and scores[i]>=scores[i+1]:
+                    period=(i+5)*step
+                    break
+    half=2*period if period else 288
+    center=len(samples)-half
+    if period:
+        # Center between adjacent samples; choose the latest-window
+        # positive crest from actual data, no reconstructed oscillator.
+        center=max(range(center-period,center+1),
+                   key=lambda i:samples[i-1]+samples[i])
+    return tuple((samples[center-half+i]+samples[center+half-1-i])*.5
+                 for i in range(half))
+
 def measure(raw:bytes,now:float)->Level:
     if len(raw)!=BLOCK_BYTES:
         raise MeterError("Expected exactly 100ms of mono f32 PCM")
@@ -63,8 +97,7 @@ def measure(raw:bytes,now:float)->Level:
         math.sqrt(math.fsum(x*x for x in samples)/WINDOW),
         max(abs(x) for x in samples),
         sum(abs(x)>=1.0 for x in samples),now,
-        coarse,fine,tuple((samples[i]+samples[WINDOW-1-i])*.5
-                          for i in range(WINDOW//2)),
+        coarse,fine,folded_frame(samples),
     )
 
 

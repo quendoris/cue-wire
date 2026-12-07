@@ -30,18 +30,27 @@ def physical_serial(objects, name):
     return serial
 
 
-def run_foreground(binary, serial, stopping, *, engine_factory=None):
-    if engine_factory is None:
-        from voice_m89_sparse import SparseCompactStream
-        engine_factory = SparseCompactStream
+def run_foreground(binary, serial, stopping, *, engine_factory=None, acoustic=False):
+    if acoustic:
+        from voice_m92_active_return import AcousticReturn
+        if engine_factory is None:
+            from voice_m92_acoustic_preview import AcousticE
+            engine_factory=AcousticE
+        engine=engine_factory()
+    else:
+        if engine_factory is None:
+            from voice_m89_sparse import SparseCompactStream
+            engine_factory=SparseCompactStream
+        engine=engine_factory(0, profile='strong')
     binary = Path(binary).resolve(strict=True)
-    engine = engine_factory(0, profile='strong')
     decoder = PacketDecoder()
     if stopping():
         return {'interrupted': True, 'native_started': False}
     proc = None
     try:
-        proc = subprocess.Popen([str(binary), serial, '0', str(os.getpid())],
+        cmd=[str(binary), serial, '0', str(os.getpid())]
+        if acoustic:cmd.append('--acoustic')
+        proc = subprocess.Popen(cmd,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=None, close_fds=True, pipesize=PIPE_CAP)
         print(f'[cuewire] supervisor_pid={os.getpid()} native_pid={proc.pid}', flush=True)
@@ -51,7 +60,7 @@ def run_foreground(binary, serial, stopping, *, engine_factory=None):
             raise RuntimeError('unexpected pipe capacity')
         for fd in (incoming, outgoing):
             os.set_blocking(fd, False)
-        shadow = ReturnShadow(engine, outgoing)
+        shadow = AcousticReturn(engine, outgoing) if acoustic else ReturnShadow(engine, outgoing)
         with selectors.DefaultSelector() as sel:
             sel.register(incoming, selectors.EVENT_READ)
             while not stopping():
@@ -68,11 +77,13 @@ def run_foreground(binary, serial, stopping, *, engine_factory=None):
                         break
                     shadow.push(a, pcm)
         if stopping():
-            return {'interrupted': True, 'native_pid': proc.pid,
+            result={'interrupted': True, 'native_pid': proc.pid,
                     'input_samples_observed': shadow.received,
-                    'output_samples_verified': shadow.emitted,
                     'returned_to_pipe_frames': shadow.published,
                     'complete_session_verified': False}
+            if acoustic:result.update(shadow.active_report())
+            else:result['output_samples_verified']=shadow.emitted
+            return result
         decoder.finish()
         if proc.wait(timeout=2) != 0:
             if stopping():
@@ -83,7 +94,7 @@ def run_foreground(binary, serial, stopping, *, engine_factory=None):
         result = shadow.finish()
         if decoder.cursor != shadow.received or decoder.blocks != shadow.calls:
             raise RuntimeError('decoder/shadow count mismatch')
-        if engine.nonzero_weights or engine.active_tiles or engine.spectrum.analysis_count or engine.spectrum.synthesis_count:
+        if not acoustic and (engine.nonzero_weights or engine.active_tiles or engine.spectrum.analysis_count or engine.spectrum.synthesis_count):
             raise RuntimeError('unapproved spectral correction')
         result.update(interrupted=False, complete_session_verified=True,
                       returned_to_pipe_frames=shadow.published, native_pid=proc.pid)
@@ -103,6 +114,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--mic', required=True)
     p.add_argument('--bridge', required=True)
+    p.add_argument('--acoustic',action='store_true',help='explicit experimental acoustic F processing')
     a = p.parse_args()
     requested = False
     def stop(sig, frame):
@@ -121,10 +133,10 @@ def main():
             serial = physical_serial(json.loads(dump.stdout), a.mic)
             if requested:
                 return 130
-            print('[cuewire] E dry validation; select CueWire E in the game. Ctrl+C stops.', flush=True)
-            result = run_foreground(a.bridge, serial, lambda: requested)
+            print('[cuewire] '+('F acoustic experimental' if a.acoustic else 'E dry validation')+'; select CueWire in the game. Ctrl+C stops.', flush=True)
+            result = run_foreground(a.bridge, serial, lambda: requested, acoustic=a.acoustic)
         result.update(schema='cuewire-M9.2a-terminal-v1', native_reaped=True,
-                      correction_enabled=False, live_ready=False)
+                      correction_enabled=a.acoustic, live_ready=False)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 130 if result['interrupted'] else 0
     except (ValueError, KeyError, RuntimeError, OSError, subprocess.SubprocessError) as e:

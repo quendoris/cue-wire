@@ -18,7 +18,7 @@
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/buffer/meta.h>
-#include "voice_m91_deadline.h"
+#include "voice_m92_startup.h"
 
 struct session;
 struct endpoint {
@@ -38,6 +38,7 @@ struct session {
     uint64_t capture_packets,wet_packets;
     uint64_t render_attempts,last_request,last_ready,last_inflight,last_pending;
     uint64_t first_pcm_ready,min_pcm_ready,min_pcm_remaining;
+    uint64_t first_raw_remaining,min_raw_remaining,max_raw_remaining;
     bool last_render_started;
     bool armed,stopping,timed_out,interrupted,consumer_left,have_tick,foreground;
     const char *fault;
@@ -203,7 +204,9 @@ static void process_output(struct endpoint *e,struct pw_buffer *b)
     s->last_inflight=s->sent-s->ring.in;
     s->last_pending=s->pending_n;
     s->last_render_started=s->raw.started;
-    enum bridge_result r=deadline_render(&s->ring,&s->raw,&s->deadline,d->data,(uint32_t)n);
+    enum bridge_result r=s->foreground?
+        foreground_render(&s->ring,&s->raw,&s->deadline,d->data,(uint32_t)n):
+        deadline_render(&s->ring,&s->raw,&s->deadline,d->data,(uint32_t)n);
     if(r==BRIDGE_FAULT){
         stop(s,s->deadline.mismatch?"E/raw PCM mismatch":
             s->deadline.raw_fault?"raw PCM deadline starvation":
@@ -212,13 +215,18 @@ static void process_output(struct endpoint *e,struct pw_buffer *b)
     }
     if(r==BRIDGE_PCM){
         uint64_t remain=s->ring.in-s->ring.out;
+        uint64_t raw_remain=s->raw.in-s->raw.out;
         if(!s->last_render_started){
             s->first_pcm_ready=s->last_ready;
             s->min_pcm_ready=s->last_ready;
             s->min_pcm_remaining=remain;
+            s->first_raw_remaining=raw_remain;
+            s->min_raw_remaining=s->max_raw_remaining=raw_remain;
         }
         if(s->last_ready<s->min_pcm_ready)s->min_pcm_ready=s->last_ready;
         if(remain<s->min_pcm_remaining)s->min_pcm_remaining=remain;
+        if(raw_remain<s->min_raw_remaining)s->min_raw_remaining=raw_remain;
+        if(raw_remain>s->max_raw_remaining)s->max_raw_remaining=raw_remain;
     }
     d->chunk->offset=0;d->chunk->stride=2;d->chunk->size=(uint32_t)(2*n);
     d->chunk->flags=r==BRIDGE_START?SPA_CHUNK_FLAG_EMPTY:0;b->size=n;
@@ -375,6 +383,10 @@ cleanup:
     U64("first_pcm_ready_frames",s.first_pcm_ready);
     U64("min_pcm_ready_frames",s.min_pcm_ready);
     U64("min_pcm_remaining_frames",s.min_pcm_remaining);
+    U64("foreground_initial_raw_lead_frames",s.foreground?M92_RAW_LEAD:0);
+    U64("first_raw_remaining_frames",s.first_raw_remaining);
+    U64("min_raw_remaining_frames",s.min_raw_remaining);
+    U64("max_raw_remaining_frames",s.max_raw_remaining);
     U64("raw_ring_peak_frames",s.raw.peak);
     U64("raw_ring_remaining_frames",s.raw.in-s.raw.out);
     U64("e_published_frames",s.deadline.wet_frames);

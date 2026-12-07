@@ -324,6 +324,7 @@ cleanup:
     U64("startup_silence_frames",s.ring.start_frames);
     U64("startup_silence_blocks",s.ring.start_blocks);
     U64("ring_peak_frames",s.ring.peak);U64("ring_capacity_frames",BRIDGE_CAP);
+    U64("startup_reserve_frames",BRIDGE_RESERVE);
     U64("input_blocks",s.input_blocks);U64("output_blocks",s.output_blocks);
     U64("input_min_frames",s.input_min);U64("input_max_frames",s.input_max);
     U64("output_min_frames",s.output_min);U64("output_max_frames",s.output_max);

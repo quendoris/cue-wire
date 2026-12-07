@@ -36,7 +36,7 @@ pub struct Config {
 pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), RunPcmNormalized(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u8), Toggle(u8), Stop, Status, Quit, Help, Gains, Gain(String,u16), Normalization(Option<u8>) }
+pub enum Control { Play(u8), Toggle(u8), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u8>) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -59,6 +59,7 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
             Ok(Control::Normalization(Some(id)))
         },
         [s] if s=="gains"=>Ok(Control::Gains),
+        [s] if s=="scope"=>Ok(Control::Scope),
         [s,n,v] if s=="gain" && ["voice","local","send","master"].contains(&n.as_str())=>{
             if v.is_empty() || !v.bytes().all(|x|x.is_ascii_digit()) {return Err("gain needs basis points 0..10000".into());}
             let value=v.parse::<u16>().map_err(|_|"invalid gain")?;
@@ -255,6 +256,7 @@ mod tests{
         let Action::RunPcm(c)=parse(&a(&["run-pcm","--mic","a","--monitor","b","--cue","4=x"])).unwrap() else {panic!("expected PCM mode")};
         assert_eq!(c.latency_ms,25);
         assert_eq!(parse_control(&a(&["gains"])),Ok(Control::Gains));
+        assert_eq!(parse_control(&a(&["scope"])),Ok(Control::Scope));
         assert_eq!(parse_control(&a(&["gain","local","5000"])),Ok(Control::Gain("local".into(),5000)));
         for invalid in [a(&["gain","voice","10001"]),a(&["gain","voice","-1"]),
                         a(&["gain","os","50"]),a(&["gain","voice","0.5"]),

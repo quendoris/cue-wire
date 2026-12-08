@@ -16,7 +16,7 @@ The project began with a nuisance: playing music in voice chat without disruptin
 
 ## Start here
 
-M9.6e has been tested on Arch Linux x86-64 with Hyprland (dynamic Lua bindings), PipeWire, WirePlumber and a user systemd manager. This is a source-launch preview; a standalone binary distribution is not yet available.
+M9.6e has been tested on Arch Linux x86-64 with Hyprland (dynamic Lua bindings), PipeWire, WirePlumber and a user systemd manager. This is a source distribution; a standalone binary distribution is not available.
 
 Install the [host prerequisites](docs/offline-launch.md), open a terminal in the CueWire checkout and point the launcher at a folder of WAV files:
 
@@ -67,6 +67,6 @@ Rust and C handle PCM transport and mixing. Python handles the interface, proces
 | [Dependencies and licenses](docs/release-dependencies.md) | Third-party obligations |
 | [Capture provenance](docs/assets/README.md) | Original 4K frames and hashes |
 
-**Release status:** source launch and private wheel installation have been tested on the author’s workstation. A clean installation on an independent system, cancellation at each preparation stage, and review of release archive licenses and signatures remain open. The F acoustic module is experimental: universal echo cancellation has not been demonstrated, and end-to-end latency has not been established.
+**Release status:** the author reports successful clean-checkout acceptance on the existing Arch workstation, including private wheel installation and cancellation checks. See the [acceptance record](docs/research/clean-install-evidence.md) and [source distribution review](docs/research/release-review.md). An independent clean operating system and a wheel-inclusive distribution are not validated. The F acoustic module is experimental: universal echo cancellation has not been demonstrated, and end-to-end latency has not been established.
 
 [MIT License](LICENSE) · Third-party components retain their own licenses.

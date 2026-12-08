@@ -133,8 +133,8 @@ def parse_cues(items:list[str])->list[str]:
     parsed=[]
     for value in items:
         i,sep,filename=value.partition("=")
-        if not sep or not re.fullmatch(r"[0-9]",i) or i in seen:
-            raise SessionError("Invalid or duplicated cue ID; use 0..9")
+        if not sep or not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})",i) or int(i)>=512 or i in seen:
+            raise SessionError("Invalid or duplicated track ID; use 0..511")
         seen.add(i)
         p=Path(filename)
         if not p.is_absolute() or not p.is_file() or p.is_symlink():
@@ -163,7 +163,6 @@ def directory_cues(folder:str)->list[str]:
             if i>512:raise SessionError("Library directory exceeds 512 entries")
             if e.name.lower().endswith(".wav") and e.is_file(follow_symlinks=False):
                 files.append(Path(e.path))
-                if len(files)>10:raise SessionError("Current live preparation limit is ten WAVs; no silent truncation")
     files.sort(key=lambda x:(x.name.casefold(),x.name))
     return parse_cues([f"{i}={p}" for i,p in enumerate(files)])
 
@@ -175,7 +174,7 @@ def private_profile_cues()->list[str]:
     try:meta=PROFILE.lstat()
     except FileNotFoundError:return []
     if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid()
-            or (meta.st_mode & 0o777)!=0o600 or meta.st_size>16384):
+            or (meta.st_mode & 0o777)!=0o600 or meta.st_size>2*1024*1024):
         raise SessionError("Local profile must be user-owned regular 0600")
     try:
         data=json.loads(PROFILE.read_text(encoding="utf-8"))
@@ -451,7 +450,7 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--mic",help="explicit MIC node.name; omitted = WirePlumber default")
     ap.add_argument("--monitor",help="explicit SINK node.name; omitted = WirePlumber default")
     ap.add_argument("--cue",action="append",default=[],metavar="N=/absolute/file.wav")
-    ap.add_argument("--library-dir",help="explicit session-only WAV preparation, up to ten tracks")
+    ap.add_argument("--library-dir",help="explicit session-only WAV preparation, up to 512 tracks")
     ap.add_argument("--latency-ms",type=int,default=25)
     ap.add_argument("--no-motion",action="store_true")
     ap.add_argument("--mono",action="store_true")

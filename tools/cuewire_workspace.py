@@ -23,6 +23,7 @@ import cuewire_diagnostics as diag
 import cuewire_scope_view as scope
 import cuewire_pcm_controls as pcm
 import cuewire_console as protocol
+import cuewire_bind_editor as bind_editor
 
 TABS=("Overview","Devices","Bindings","Library","Mixer","Diagnostics")
 GAIN_NAMES=("Voice","Music local","Music send","Master send")
@@ -103,6 +104,7 @@ class Workspace:
         self.staged:dict[int,Path]={}
         self.saved_next:dict[int,Path]={}
         self.library_loaded=False
+        self.binding_editor=None
         # Only the managed launcher knows the exact paths given to Rust.
         # Do not infer active filenames from an edited next-session profile.
         self.running_cues={int(v[0]):Path(v[2:]) for v in cues
@@ -178,8 +180,8 @@ class Workspace:
             self.close_meters()
         self.tab=index%len(TABS)
         self.scroll=0
-        if self.tab==2:
-            self.refresh_mapping()
+        if self.tab==2 and self.binding_editor is None:
+            self.binding_editor=bind_editor.Editor(allow_io=self.live)
         if self.tab==3 and self.live and not self.library_loaded:
             self.library_loaded=True
             try:
@@ -194,6 +196,19 @@ class Workspace:
         """Handle workspace commands only. Original dock/history remain intact."""
         entered=command.strip()
         m=self.model
+        if entered=="binds" or entered.startswith("binds "):
+            try:
+                folder,free=bind_editor.options(entered)
+                if self.binding_editor is not None and self.binding_editor.dirty:
+                    if folder is not None or free!=self.binding_editor.free:
+                        raise ValueError("Save or discard the current binding draft first")
+                else:
+                    self.binding_editor=bind_editor.Editor(folder,free,allow_io=self.live)
+                self.switch(2)
+                m.focus="window"
+            except (ValueError,OSError,RuntimeError) as exc:
+                m.add("REFUSED BINDS: "+display(exc)[:100])
+            return True
         if entered in ("meters","meters on","meters off"):
             if entered=="meters off":
                 self.close_meters()
@@ -301,6 +316,11 @@ class Workspace:
         m=self.model
         if m.terminated:
             return
+        if key in ("CTRL_C","CTRL_D"):
+            ui.apply_key(m,key)
+            return
+        if key.startswith("MOUSE:") and (self.tab!=2 or m.focus=="command"):
+            return
         if m.focus=="command":
             # Quit confirmation always belongs to the original model.
             if key=="ENTER" and not m.waiting_quit:
@@ -316,6 +336,13 @@ class Workspace:
             return
         if key in ("TAB","BACKTAB"):
             self.switch(self.tab+(1 if key=="TAB" else -1))
+            return
+        if self.tab==2 and self.binding_editor is not None:
+            if key==":" and self.binding_editor.field is None:
+                ui.apply_key(m,key)
+            elif self.binding_editor.handle(key):
+                self.binding_editor=None
+                self.switch(0)
             return
         if self.tab==0:
             ui.apply_key(m,key)
@@ -509,6 +536,16 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
                                                   seconds if m.motion else 0.0))
     canvas.rect(area,True,fill_alpha=.66)
     canvas.write(area.x+2,area.y," "+TABS[work.tab]+" ",ui.SITE_ACCENT,True)
+    if work.tab==2 and work.binding_editor is not None:
+        # Paint strictly inside the workspace: preserve navigation and dock.
+        view=ui.Canvas(area.w,area.h,0.)
+        bind_editor.paint(work.binding_editor,view)
+        for yy,row in enumerate(view.cells):
+            canvas.cells[area.y+yy][area.x:area.x+area.w]=row
+        e=work.binding_editor
+        e.targets=[(ui.Rect(q.x+area.x,q.y+area.y,q.w,q.h),k,v) for q,k,v in e.targets]
+        e.tree_right=getattr(e,"tree_right",0)+area.x
+        return canvas,geo
     if work.tab==5:
         paint_meters(work,canvas,area)
         return canvas,geo

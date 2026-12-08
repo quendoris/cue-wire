@@ -101,6 +101,9 @@ def operator_command(value: str) -> tuple[str, str | None]:
     command = value.strip()
     if command in ("status", "stop", "quit", "gains", "scope", "normalization") or (re.fullmatch(r"normalization (?:0|[1-9][0-9]{0,2})",command,flags=re.ASCII) and int(command.split()[1])<512):
         return ("remote", command)
+    prepare=re.fullmatch(r"prepare-track (0|[1-9][0-9]{0,2}) ([0-9a-f]{2,8192})",command,flags=re.ASCII)
+    if command=="prepare-poll" or (prepare and int(prepare[1])<512 and len(prepare[2])%2==0):
+        return ("remote",command)
     if len(command)<=32778 and re.fullmatch(r"group-map (?:-|[A-Za-z0-9_+,=|]+)",command,flags=re.ASCII):
         return ("remote",command)
     if command in ("capture on","capture off","capture-poll") or re.fullmatch(r"hotkey [0-9] (?:single|double) [A-Za-z0-9_+]{1,80}",command,flags=re.ASCII):

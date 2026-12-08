@@ -18,7 +18,7 @@ frozen offline references and measured counterexamples are preserved.
 | [Provenance](docs/research/provenance.md) | External methods, dependencies and attribution |
 | [Audit](docs/research/audit.md) | Reproducibility, evidence and release gates |
 | [Historical index](docs/research/source-index.md) | Original experiment documents |
-| [Lean 4.5 formalization](formal/README.md) | Exact arithmetic model and proof boundary |
+| [Lean 4.36 formalization](formal/README.md) | Exact arithmetic model and proof boundary |
 
 ## Accepted runtime
 

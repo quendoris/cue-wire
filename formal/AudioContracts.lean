@@ -12,19 +12,53 @@ namespace CueWire
 def pcmMax : Nat := 65535
 def fade : Nat := 128
 
+-- Eliminate a decidable proposition by its actual decision, not by
+-- propositional extensionality or a simplifier rewrite of the condition.
+theorem chooseTrue {α : Type} {p : Prop} [d : Decidable p]
+    (h : p) (a b : α) : (if p then a else b) = a := by
+  cases d with
+  | isTrue _ => rfl
+  | isFalse hn => exact False.elim (hn h)
+
+theorem chooseFalse {α : Type} {p : Prop} [d : Decidable p]
+    (h : ¬ p) (a b : α) : (if p then a else b) = b := by
+  cases d with
+  | isFalse _ => rfl
+  | isTrue hp => exact False.elim (h hp)
+
+theorem chooseDTrue {α : Type} {p : Prop} [d : Decidable p]
+    (h : p) (a : p → α) (b : ¬ p → α) : dite p a b = a h := by
+  cases d with
+  | isTrue _ => rfl
+  | isFalse hn => exact False.elim (hn h)
+
+theorem chooseDFalse {α : Type} {p : Prop} [d : Decidable p]
+    (h : ¬ p) (a : p → α) (b : ¬ p → α) : dite p a b = b h := by
+  cases d with
+  | isFalse _ => rfl
+  | isTrue hp => exact False.elim (h hp)
+
 def cap (a b : Nat) : Nat := if a ≤ b then a else b
 
 theorem cap_le_left (a b : Nat) : cap a b ≤ a := by
-  by_cases h : a ≤ b
-  · simp [cap, h]
-  · cases Nat.le_total a b with
+  cases (inferInstance : Decidable (a ≤ b)) with
+  | isTrue h =>
+    rw [cap, chooseTrue h]
+    exact Nat.le_refl _
+  | isFalse h =>
+    rw [cap, chooseFalse h]
+    cases Nat.le_total a b with
     | inl h' => exact False.elim (h h')
-    | inr h' => simpa [cap, h] using h'
+    | inr h' => exact h'
 
 theorem cap_le_right (a b : Nat) : cap a b ≤ b := by
-  by_cases h : a ≤ b
-  · simpa [cap, h] using h
-  · simp [cap, h]
+  cases (inferInstance : Decidable (a ≤ b)) with
+  | isTrue h =>
+    rw [cap, chooseTrue h]
+    exact h
+  | isFalse h =>
+    rw [cap, chooseFalse h]
+    exact Nat.le_refl _
 
 def gainStep (previous remaining : Nat) : Nat :=
   cap (cap (previous + 1) fade) remaining
@@ -45,28 +79,50 @@ theorem gainStep_rise (previous remaining : Nat) :
 
 theorem gainStep_frontier (previous : Nat) :
     gainStep previous 0 = 0 :=
-  Nat.le_antisymm (gainStep_ready previous 0) (Nat.zero_le _)
+  Nat.eq_zero_of_le_zero (gainStep_ready previous 0)
 
 -- Unsigned magnitude, then restore direction: C truncation toward zero.
 def correctionMagnitude (distance gain : Nat) : Nat :=
   distance * gain / 128
 
+-- Direct induction on the actual Lean 4.36 Nat.div.go fuel.
+-- Avoid div_add_mod/div_eq_ite: their library proofs use simp.
+theorem divGo_bound (fuel x : Nat) (hx : x < fuel) :
+    128 * Nat.div.go 128 (by decide) fuel x hx ≤ x := by
+  induction fuel generalizing x with
+  | zero => exact False.elim (Nat.not_lt_zero _ hx)
+  | succ fuel ih =>
+    rw [Nat.div.go]
+    cases (inferInstance : Decidable (128 ≤ x)) with
+    | isTrue h =>
+      rw [chooseDTrue h, Nat.mul_succ]
+      have hrec := ih (x - 128)
+        (Nat.div_rec_fuel_lemma (by decide : 0 < 128) h hx)
+      exact Nat.sub_add_cancel h ▸ Nat.add_le_add_right hrec 128
+    | isFalse h =>
+      rw [chooseDFalse h, Nat.mul_zero]
+      exact Nat.zero_le _
+
+theorem div128_bound (x : Nat) : 128 * (x / 128) ≤ x := by
+  change 128 * Nat.div x 128 ≤ x
+  unfold Nat.div
+  rw [chooseDTrue (show 0 < 128 from by decide)]
+  exact divGo_bound (x + 1) x (Nat.lt_succ_self x)
+
 theorem correction_le_distance (d g : Nat) (hg : g ≤ 128) :
     correctionMagnitude d g ≤ d := by
   unfold correctionMagnitude
-  have hq : 128 * (d * g / 128) ≤ d * g := by
-    calc
-      128 * (d * g / 128) ≤ 128 * (d * g / 128) + (d * g) % 128 :=
-        Nat.le_add_right _ _
-      _ = d * g := Nat.div_add_mod (d * g) 128
   have hp : d * g ≤ 128 * d := by
     calc
       d * g ≤ d * 128 := Nat.mul_le_mul_left d hg
       _ = 128 * d := Nat.mul_comm d 128
-  exact Nat.le_of_mul_le_mul_left (Nat.le_trans hq hp) (by decide)
+  exact Nat.le_of_mul_le_mul_left
+    (Nat.le_trans (div128_bound (d * g)) hp) (by decide)
 
 theorem correction_zero (d : Nat) : correctionMagnitude d 0 = 0 := by
-  simp only [correctionMagnitude, Nat.mul_zero] <;> rfl
+  unfold correctionMagnitude
+  rw [Nat.mul_zero]
+  decide
 
 def blend (x wet gain : Nat) : Nat :=
   if x ≤ wet then x + correctionMagnitude (wet - x) gain
@@ -75,7 +131,7 @@ def blend (x wet gain : Nat) : Nat :=
 theorem blend_ascending (x w g : Nat) (h : x ≤ w) (hg : g ≤ 128) :
     x ≤ blend x w g ∧ blend x w g ≤ w := by
   unfold blend
-  rw [if_pos h]
+  rw [chooseTrue h]
   constructor
   · exact Nat.le_add_right _ _
   · calc
@@ -90,7 +146,7 @@ theorem blend_descending (x w g : Nat) (h : ¬ x ≤ w) (hg : g ≤ 128) :
     | inl hx => exact False.elim (h hx)
     | inr hx => exact hx
   unfold blend
-  rw [if_neg h]
+  rw [chooseFalse h]
   constructor
   · apply Nat.le_sub_of_add_le
     calc
@@ -102,14 +158,16 @@ theorem blend_descending (x w g : Nat) (h : ¬ x ≤ w) (hg : g ≤ 128) :
 theorem blend_pcm16_range (x w g : Nat)
     (hx : x ≤ pcmMax) (hw : w ≤ pcmMax) (hg : g ≤ 128) :
     blend x w g ≤ pcmMax := by
-  by_cases h : x ≤ w
-  · exact Nat.le_trans (blend_ascending x w g h hg).2 hw
-  · exact Nat.le_trans (blend_descending x w g h hg).2 hx
+  cases (inferInstance : Decidable (x ≤ w)) with
+  | isTrue h => exact Nat.le_trans (blend_ascending x w g h hg).2 hw
+  | isFalse h => exact Nat.le_trans (blend_descending x w g h hg).2 hx
 
 theorem blend_zero (x w : Nat) : blend x w 0 = x := by
-  by_cases h : x ≤ w
-  · simp [blend, h, correction_zero]
-  · simp [blend, h, correction_zero]
+  cases (inferInstance : Decidable (x ≤ w)) with
+  | isTrue h =>
+    rw [blend, chooseTrue h, correction_zero, Nat.add_zero]
+  | isFalse h =>
+    rw [blend, chooseFalse h, correction_zero, Nat.sub_zero]
 
 -- Magnitude bound for valid native PCM16; not a C ABI proof.
 theorem product_fits_int32 (d g : Nat) (hd : d ≤ pcmMax) (hg : g ≤ fade) :
@@ -141,9 +199,15 @@ theorem select_range (raw : Nat) (enabled : Bool) (candidate : Option Nat)
     cases candidate with
     | none => exact hr
     | some y =>
-      by_cases h : y ≤ pcmMax
-      · simpa [selectSample, h] using h
-      · simpa [selectSample, h] using hr
+      cases (inferInstance : Decidable (y ≤ pcmMax)) with
+      | isTrue h =>
+        change (if y ≤ pcmMax then y else raw) ≤ pcmMax
+        rw [chooseTrue h]
+        exact h
+      | isFalse h =>
+        change (if y ≤ pcmMax then y else raw) ≤ pcmMax
+        rw [chooseFalse h]
+        exact hr
 
 theorem two_stage_off_mask (raw : Nat) (base residual : Option Nat) :
     selectSample (selectSample raw false base) false residual = raw := rfl
@@ -162,12 +226,16 @@ def publish (raw : Nat → Nat) (wet : Nat → Option Nat) (n previous remaining
 theorem dry_publication_exact (raw : Nat → Nat) (wet : Nat → Option Nat)
     (n previous remaining : Nat) (h : wet n = none) :
     publish raw wet n previous remaining = raw n := by
-  simp [publish, h]
+  unfold publish
+  rw [h]
 
 theorem last_wet_exact (raw : Nat → Nat) (wet : Nat → Option Nat)
     (n previous w : Nat) (h : wet n = some w) :
     publish raw wet n previous 0 = raw n := by
-  simp [publish, h, gainStep_frontier, blend_zero]
+  unfold publish
+  rw [h]
+  change blend (raw n) w (gainStep previous 0) = raw n
+  rw [gainStep_frontier, blend_zero]
 
 structure Counts where
   output : Nat
@@ -182,12 +250,36 @@ theorem counts_conserve (s : Counts) (available : Bool)
     (h : s.output = s.wet + s.dry) :
     (publishCount s available).output =
     (publishCount s available).wet + (publishCount s available).dry := by
-  cases available <;> simp [publishCount, h, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm]
+  cases available with
+  | false =>
+    change s.output + 1 = s.wet + (s.dry + 1)
+    rw [h, Nat.add_assoc]
+  | true =>
+    change s.output + 1 = (s.wet + 1) + s.dry
+    rw [h, Nat.add_assoc, Nat.add_comm s.dry 1, ← Nat.add_assoc]
 
-#print axioms correction_le_distance
-#print axioms blend_pcm16_range
-#print axioms product_fits_int32
+#print axioms chooseTrue
+#print axioms chooseFalse
+#print axioms chooseDTrue
+#print axioms chooseDFalse
+#print axioms cap_le_left
+#print axioms cap_le_right
+#print axioms gainStep_bound
+#print axioms gainStep_ready
+#print axioms gainStep_rise
 #print axioms gainStep_frontier
+#print axioms divGo_bound
+#print axioms div128_bound
+#print axioms correction_le_distance
+#print axioms correction_zero
+#print axioms blend_ascending
+#print axioms blend_descending
+#print axioms blend_pcm16_range
+#print axioms blend_zero
+#print axioms product_fits_int32
+#print axioms disabled_exact
+#print axioms invalid_exact
+#print axioms select_range
 #print axioms two_stage_off_mask
 #print axioms two_stage_range
 #print axioms dry_publication_exact

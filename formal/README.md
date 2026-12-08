@@ -1,10 +1,14 @@
-# Exact arithmetic contracts — Lean 4.5.0
+# Exact arithmetic contracts — Lean 4.36.0
 
-Status: **proof source candidate, kernel execution pending**. The toolchain
-is pinned to leanprover/lean4:v4.5.0. No mathlib or external theorem packages
-required. No user-defined axiom or admitted proof is included. The assistant
-environment did not contain Lean and could not download it. Do not mark
-theorems checked before actual execution and axiom review.
+Status: **baseline checked on operator Lean 4.36.0; constructive revision pending**.
+The 2026-12-08 baseline compiled all 21 theorems with four warnings.
+Nine printed dependency sets: two empty, five propext, two propext and
+Quot.sound. No sorryAx or Classical.choice in those nine.
+The revision retains the same public model, removes simplifier-based
+conditional proofs and replaces the division lemma with direct fuel
+induction on Nat.div.go. All theorem dependencies are now printed.
+No mathlib, no new axioms. Pin 4.36.0 to match the observed compiler.
+Do not claim axiom freedom before the new kernel run.
 
 ~~~bash
 cd formal
@@ -12,7 +16,7 @@ lean --version
 lean AudioContracts.lean
 ~~~
 
-Use an already installed 4.5.0 toolchain. Installing it is an explicit
+Use an already installed 4.36.0 toolchain. Installing it is an explicit
 operator action, never performed by CueWire.
 
 ## Refinement map
@@ -40,7 +44,7 @@ proves only the stated contracts.
 
 ## Next obligations
 
-1. Kernel check pinned 4.5.0 and archive axiom output.
+1. Kernel check pinned 4.36.0; require zero warnings and empty axiom lists for every project theorem.
 2. Signed C/PCM byte encoding and machine integer refinement; independent
    oracle cross-check of actual C at endpoints, all gains and directions.
 3. Inductive bounded raw/wet rings, wrap, late discard, no duplicate

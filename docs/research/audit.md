@@ -27,7 +27,7 @@ git pull --ff-only
 bash tools/audit_m96e.sh "$HOME/.venvs/cuewire-voice-lab/bin/python"
 ~~~
 
-Requires existing voice environment and preinstalled Lean 4.5.0. No install,
+Requires existing voice environment and preinstalled Lean 4.36.0. No install,
 network fetch, device capture/playback or system settings. Fresh ignored
 audit directory, clean tracked files required, fresh Cargo target, explicit
 version/commit/hash logs. Check Rust all-targets, operator suite, relevant
@@ -79,3 +79,12 @@ gains rejected. GCC 14.2.0 normal and UBSan passed. Four reconstructed
 headers were checked against the accepted Git blob IDs before compilation.
 Not a proof of all PCM pairs or ring histories; no PipeWire client run.
 The audit script now reruns both oracle builds.
+
+## 7. Formal baseline and constructive revision
+
+Operator screenshot 2026-12-08: Lean 4.36.0 commit
+611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, all 21 baseline declarations
+accepted, four warnings. Nine printed results: two axiom-free,
+five propext only, two propext + Quot.sound. No Classical.choice or
+sorryAx in those nine. New proof revision and strict empty-dependency
+gate pending local execution. This does not alter the runtime.

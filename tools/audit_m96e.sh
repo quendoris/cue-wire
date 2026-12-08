@@ -55,15 +55,7 @@ run native-bridge-build cc -std=gnu11 -O2 -Wall -Wextra -DBRIDGE_RESERVE=0 tools
 sha256sum "$out/cargo-target/release/cuewire" "$out/native-bridge" > "$out/binaries-SHA256SUMS"
 (
   cd formal
-  # Direct preinstalled compiler, never invoke an elan download shim.
-  lean_bin="${LEAN45:-${ELAN_HOME:-$HOME/.elan}/toolchains/leanprover--lean4---v4.5.0/bin/lean}"
-  [[ "$lean_bin" = /* && -x "$lean_bin" ]] || { echo "Set LEAN45 to the existing absolute Lean 4.5.0 compiler binary"; exit 2; }
-  run lean-version "$lean_bin" --version
-  grep -Eq 'version 4\.5\.0([ ,]|$)' "$out/lean-version.log"
-  run lean-proof "$lean_bin" AudioContracts.lean
-  if grep -Ei 'sorryAx|declaration uses .sorry.|error:' "$out/lean-proof.log"; then
-    echo "Lean proof audit failed"; exit 1
-  fi
+  bash check.sh 2>&1 | tee "$out/lean-proof.log"
 )
 git diff --quiet && git diff --cached --quiet
 printf 'All scripted checks returned zero. Inspect compiler warnings, axioms, signatures and physical gates separately.\n'

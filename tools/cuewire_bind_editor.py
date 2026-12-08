@@ -191,7 +191,7 @@ class Editor:
             self.assign(seq)
 
     def handle(self,key):
-        """True closes the modal; only terminal-local input is consumed."""
+        """True leaves the editor tab; only terminal-local input is consumed."""
         try:
             if self.field:
                 if key=="ESC":self.field=None;return False
@@ -249,7 +249,7 @@ def paint(e,canvas):
     import cuewire_tui as ui
     from cuewire_workspace import display
     w,h=canvas.width,canvas.height
-    e.targets=[]
+    e.targets=[];e.tree_right=0
     if w<64 or h<17:
         canvas.write(2,2,"Binding browser needs 64x17 content area",ui.WARN);return
     bg=(26,43,47)
@@ -258,7 +258,8 @@ def paint(e,canvas):
     canvas.rect(ui.Rect(1,1,w-2,h-2),True,fill_alpha=1.)
     canvas.write(3,1," BINDINGS / MUSIC OBJECTS - DRAFT ",ui.SITE_ACCENT,True)
     def target(x,y,ww,hh,label,kind,value,color=ui.MUTED,fill=False):
-        if ww<=0 or hh<=0:return
+        ww=min(ww,w-1-x);hh=min(hh,h-1-y)
+        if x<1 or y<1 or ww<=0 or hh<=0:return
         rect=ui.Rect(x,y,ww,hh)
         if fill:
             for yy in range(y,y+hh):

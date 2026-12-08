@@ -35,7 +35,7 @@ class CaptureTests(unittest.TestCase):
         m=ui.LiveModel(managed=True);work=w.Workspace(m)
         with patch.object(e,"keypad_present",return_value=True):work.switch(2)
         work.binding_editor.select((Path("/music/a.wav"),))
-        with patch.object(protocol,"request",side_effect=["OK capture on","OK capture off"]):
+        with patch.object(protocol,"request",side_effect=["OK capture on","OK capture off"]), patch.object(w,"read_folder",return_value=""):
             work.sync_capture();work.handle("TAB")
         self.assertEqual(work.tab,3)
         self.assertIsNone(work.capture_selection)

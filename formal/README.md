@@ -1,6 +1,7 @@
 # Exact arithmetic contracts — Lean 4.36.0
 
-Status: **baseline checked on operator Lean 4.36.0; constructive revision pending**.
+Status: **F01.2 operator-accepted: 30/30 declarations, empty transitive axiom sets, no warnings or errors.**
+See [F01.2 evidence](../docs/research/formal-f01-evidence.md).
 The 2026-12-08 baseline compiled all 21 theorems with four warnings.
 Nine printed dependency sets: two empty, five propext, two propext and
 Quot.sound. No sorryAx or Classical.choice in those nine.
@@ -8,7 +9,7 @@ The revision retains the same public model, removes simplifier-based
 conditional proofs and replaces the division lemma with direct fuel
 induction on Nat.div.go. All theorem dependencies are now printed.
 No mathlib, no new axioms. Pin 4.36.0 to match the observed compiler.
-Do not claim axiom freedom before the new kernel run.
+The F01.2 result is specific to the frozen source and compiler below, not a proof of all runtime code.
 
 ~~~bash
 cd formal
@@ -44,7 +45,7 @@ proves only the stated contracts.
 
 ## Next obligations
 
-1. Kernel check pinned 4.36.0; require zero warnings and empty axiom lists for every project theorem.
+1. F01.2 operator kernel check completed on 4.36.0; preserve the strict gate for all later revisions.
 2. Signed C/PCM byte encoding and machine integer refinement; independent
    oracle cross-check of actual C at endpoints, all gains and directions.
 3. Inductive bounded raw/wet rings, wrap, late discard, no duplicate
@@ -78,5 +79,5 @@ have empty axiom sets. The strict gate correctly failed.
 F01.2 introduces two structural cancellation proofs and a general positive
 divisor bound, specialized to the original 128 afterward. The original
 statements and definitions are preserved, no recursion limit is raised,
-and all 30 declarations are included in the dependency gate. New revision
-pending operator kernel run; no zero-axiom result is claimed yet.
+and all 30 declarations are included in the dependency gate. At the time of that revision this was pending. The subsequent operator run
+accepted all 30; see the linked evidence record.

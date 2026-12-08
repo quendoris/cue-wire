@@ -40,8 +40,8 @@ The script does not execute the real native audio client.
 
 | Claim | Prior evidence | Still required |
 | --- | --- | --- |
-| Off-mask identity | Base/residual copy-and-select checks | Lean model check; implementation refinement |
-| PCM range/taper | Native active header and historical C selftests | Fresh native compile/test; signed-byte refinement |
+| Off-mask identity | Base/residual copy-and-select checks; F01.2 axiom-free Lean model | Implementation refinement |
+| PCM range/taper | Native active header, arithmetic oracle, F01.2 axiom-free Lean model | Fresh workstation native compile/test; signed-byte refinement |
 | Coordinate conservation | Deadline counters and fixed regressions | Inductive ring/packet model; actual consumer verification |
 | Spectral equality | Reported exact E comparisons and two STFT probes | FP proof/version coverage and independent inputs |
 | Voice quality | M6/M8/E/F listening, reused scenes | New blind holdout; consonant/vowel preservation |
@@ -88,3 +88,13 @@ accepted, four warnings. Nine printed results: two axiom-free,
 five propext only, two propext + Quot.sound. No Classical.choice or
 sorryAx in those nine. New proof revision and strict empty-dependency
 gate pending local execution. This does not alter the runtime.
+
+## 8. F01.2 formal acceptance (2026-12-08)
+
+Operator evidence at 59870562c77fe0da456820802a499091a56acad6: Lean 4.36.0,
+30/30 empty transitive axiom sets, no visible errors or warnings.
+See [formal evidence](formal-f01-evidence.md) for exact scope, compiler
+identity and screenshot digest. Standard-library diagnostic probes retain
+four propext results by design; these are not dependencies of any of the
+30 project theorems. No independent assistant kernel run or complete
+runtime refinement claimed. The full audit and F02 remain separate.

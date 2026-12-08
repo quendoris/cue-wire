@@ -1,0 +1,33 @@
+{
+  "canvas_sha256": "929f52e8ad0d54b446f59393f8c6c2c3702095edc72a2bc2ff3d769f4bc8b7e6",
+  "captured_utc": "2026-12-08T16:04:04.292802+00:00",
+  "columns": 160,
+  "font_sha256": [
+    "b5babc084554ebdd142fe099d8b7c573ff161738bca913723d3e84f5c3df1c78",
+    "738db66c1f30008ddc331e46ba373f0b28c9455f54f0174e4aee670d6999193a"
+  ],
+  "generator": "cuewire-canvas-capture/0.1",
+  "geometry": {
+    "cell_height": 48,
+    "cell_width": 24,
+    "font_px": 39,
+    "viewport": [
+      0,
+      0,
+      3840,
+      2160
+    ]
+  },
+  "kind": "rendered-live-canvas",
+  "pillow": "13.0.0",
+  "pixel_height": 2160,
+  "pixel_width": 3840,
+  "png": {
+    "bytes": 187805,
+    "file": "frame.png",
+    "sha256": "ec0ca9fc9cfbb004dd7f5d0d716247d43a7a516151cf02b5d34e394542836571"
+  },
+  "rows": 45,
+  "schema": 1,
+  "tab_index": 2
+}

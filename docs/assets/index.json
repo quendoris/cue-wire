@@ -1,0 +1,89 @@
+{
+  "source_archive_sha256": "7de7daa93f1a1367d8b748f96ed28eb119744c0bdc8a7fcf4166e5a66b35db1c",
+  "images": [
+    {
+      "file": "00-preview.png",
+      "source_archive_name": "00-preview.png",
+      "original_gallery_name": "06-diagnostics-10-v02.png",
+      "sha256": "2dc67e3eaba9d46951124fea7f280e60e4fff474555c09e145873832860d9e63",
+      "manifest_sha256": "d9672c79617853472049ea651185674f6cbc928615c3f18f97cd318db4582818"
+    },
+    {
+      "file": "01-overview.png",
+      "source_archive_name": "01-overview-01-v01.png",
+      "original_gallery_name": "01-overview-01-v01.png",
+      "sha256": "d91914d9399ec771e087efc35e9da3976514e9e92bb710072fa177513d6c4251",
+      "manifest_sha256": "74bd73e8ed0d044917f40768359820eaa714ffaf7eae8ddb729c869e5cb7264b"
+    },
+    {
+      "file": "02-devices.png",
+      "source_archive_name": "02-devices-01-v01.png",
+      "original_gallery_name": "02-devices-01-v01.png",
+      "sha256": "e6aa75602fcdd852b742a6b26616076596cf59ea5bd5e4cfd28e41e2968f205d",
+      "manifest_sha256": "78ef3994b6d1b524f9e6ec171baa7b2d7b524abaa99a2b79fb59e03f68918561"
+    },
+    {
+      "file": "03-bindings.png",
+      "source_archive_name": "03-bindings-01-v01.png",
+      "original_gallery_name": "03-bindings-01-v01.png",
+      "sha256": "ec0ca9fc9cfbb004dd7f5d0d716247d43a7a516151cf02b5d34e394542836571",
+      "manifest_sha256": "005dd1b7fcf46ae20a5f5bf71937290e0e5699072d0f2c85a3e80b75316bc0a5"
+    },
+    {
+      "file": "04-assignment.png",
+      "source_archive_name": "03-bindings-02-v01.png",
+      "original_gallery_name": "03-bindings-02-v01.png",
+      "sha256": "b5921c50a5235920198183c06767c4e35e2225cd311341dae5983e27e56a8145",
+      "manifest_sha256": "8a0f947f0df9dd0f336ec07d6755f4c2e561821bc5fa10a47c9acbfd28ea9521"
+    },
+    {
+      "file": "04a-assigned.png",
+      "source_archive_name": "03-bindings-03-v01.png",
+      "original_gallery_name": "03-bindings-03-v01.png",
+      "sha256": "bfd528392705f88437412bd825442ec16ab68c44f45e8addac5bc56983735f1c",
+      "manifest_sha256": "4a3a5a592f1cd964bcf0afdab45aec9782e4b6bb170984081e9843cd782f06eb"
+    },
+    {
+      "file": "04b-restored.png",
+      "source_archive_name": "03-bindings-04-v01.png",
+      "original_gallery_name": "03-bindings-04-v01.png",
+      "sha256": "cd68f6b4f6e682ea882839df44f365e556967b4ded7966c7e451a0d73dbcbceb",
+      "manifest_sha256": "8495e40ffded1f0055ac8ff4ad25969bfe2eb6d33ab7df366f0192b3f712d332"
+    },
+    {
+      "file": "05-library.png",
+      "source_archive_name": "04-library-01-v01.png",
+      "original_gallery_name": "04-library-01-v01.png",
+      "sha256": "2251ed0672bc6ed0dd7acdae44f4361d23e441c67f548afb22b807eb99bc2d32",
+      "manifest_sha256": "eee28c63957fab82352d5efc8e43deba01488dd873801a6c2afaf8cd9e8553fe"
+    },
+    {
+      "file": "06-mixer.png",
+      "source_archive_name": "05-mixer-02-v01.png",
+      "original_gallery_name": "05-mixer-02-v01.png",
+      "sha256": "060c4d24515e776253dec66d47ed0608c5916f05478f730b0bb56bb76ce9827b",
+      "manifest_sha256": "18659a8671d7228c3647e57990b4954adacdca69833a34bd23579602ffd702f2"
+    },
+    {
+      "file": "07-diagnostics-voice.png",
+      "source_archive_name": "07-diagnostics-voice.png",
+      "original_gallery_name": "06-diagnostics-07-v02.png",
+      "sha256": "c263041b16c2a8345e4ac1b9bdc42dceebbfe4c8f90c1c323d814e7d55f97a39",
+      "manifest_sha256": "8699b7945bf85cdc6ba39390d813e15a26b8d8ef4bd64c1d95d8e845c82b7078"
+    },
+    {
+      "file": "09-diagnostics-mixed.png",
+      "source_archive_name": "09-diagnostics-mixed.png",
+      "original_gallery_name": "06-diagnostics-08-v02.png",
+      "sha256": "87da1348c6d2aa2a37bfd0ed243f5284ad8ddc9a961a2920385dcc52f5319c02",
+      "manifest_sha256": "198edd483cfe64386aa37f70a06ac70122cbf78293c2da1e43fe8eec8512150c"
+    },
+    {
+      "file": "10-diagnostics-reserve.png",
+      "source_archive_name": "10-diagnostics-reserve.png",
+      "original_gallery_name": "06-diagnostics-09-v02.png",
+      "sha256": "1b9c6f3fd14902ba6aebc0954a86734013069b0f48c03db799731e902a0ddcea",
+      "manifest_sha256": "c37af48ab8d2341ac35822506fbb8a112be97c886e47376b088f07926438cba3"
+    }
+  ]
+}

@@ -1,79 +1,72 @@
-# CueWire
+![CUEWIRE — Quendoris / audio](docs/assets/cover.svg)
 
 **Your voice. Your sounds. One virtual microphone.**
 
-A foreground terminal soundboard and virtual microphone for Linux,
-built for PipeWire and Hyprland. Play assigned sounds while speaking in
-a game or voice application, adjust independent mixer levels, and inspect
-the real output in a six-tab terminal workspace.
+[Русский](README.ru.md) · [User guide](docs/user-guide.md) · [Research](docs/research/README.md)
 
-**M9.6e · source-launch preview · MIT**
+**Linux · Rust · C · Python · MIT**
 
-## Quick start
+*Cover derived from a real CueWire graph. [Original 4K frame](docs/assets/screenshots/00-preview.png) · [Design provenance](docs/assets/design/README.md).*
 
-On a compatible Arch Linux / Hyprland workstation with the required
-host tools, obtain the repository and open its directory in a terminal.
-Use an existing folder containing at least one WAV file.
+## One microphone, two sources
+
+CueWire is a terminal soundboard and virtual microphone for Linux. Trigger music or short sound effects from the numeric keypad while you speak. Your game receives both signals through one virtual input, with separate volume controls for local listening and voice chat.
+
+The project began with a nuisance: playing music in voice chat without disrupting the microphone, then having to untangle the audio processes on exit. That led to a native PCM mixer, a six-tab workspace and an experimental acoustic preprocessing module. CueWire runs in the foreground and owns the processes it starts.
+
+## Start here
+
+M9.6e has been tested on Arch Linux x86-64 with Hyprland (dynamic Lua bindings), PipeWire, WirePlumber and a user systemd manager. This is a source-launch preview; a standalone binary distribution is not yet available.
+
+Install the [host prerequisites](docs/offline-launch.md), open a terminal in the CueWire checkout and point the launcher at a folder of WAV files:
 
 ```bash
-./run --library-dir /absolute/path/to/wavs
+./run --library-dir "$HOME/Music"
 ```
 
-Replace the example path with your actual folder. If the pinned NumPy
-and SciPy versions are unavailable, prepare the local wheel pack once
-with `python3 tools/prepare_release_wheels.py` (explicit network access),
-then repeat the launch. See [requirements and preparation](docs/offline-launch.md)
-for exact versions and system prerequisites.
+Missing the pinned NumPy or SciPy versions? Run `python3 tools/prepare_release_wheels.py` once to obtain the verified local wheel pack. This download requires internet access; normal launch does not. The [illustrated user guide](docs/user-guide.md) covers everything from obtaining the source to testing the microphone in a game.
 
-In CueWire, open **Bindings**, select a track, press a NumPad key and
-confirm with Enter. Choose the CueWire virtual microphone in your game.
-Press the assigned key to play or toggle the cue. NumPad decimal stops
-playback; Super+C closes the managed session.
+## The workspace
 
-[Read the step-by-step user guide](docs/user-guide.md) ·
-[Русская инструкция](docs/user-guide.ru.md)
+### Sounds at your fingertips
 
-## What it does
+![Saved sound groups in the Bindings tab](docs/assets/screenshots/04b-restored.png)
 
-- Assign one or several prepared WAV tracks to a single key or a
-  two-key gesture; save bindings and the selected music directory.
-- Adjust voice, local music, sent music and master send independently.
-- Measure music loudness on preparation and use a fixed per-track gain.
-- Inspect live voice, music and actual virtual microphone output.
-- Run the F acoustic preprocessing path with a native PCM transport.
-- Start explicitly, without a resident CueWire service or autostart.
+Choose a track or group, record a single key or a two-press gesture, then confirm with Enter. CueWire remembers the bindings and music directory. By default, the decimal key on the numeric keypad stops playback.
 
-The source launcher builds Rust and C offline and uses either a compatible
-existing Python or a verified local wheel pack in a temporary private
-environment. It does not install system packages or change default audio
-devices. Host tools and a compatible compositor are still required.
+### Separate listening and send levels
 
-## Project and research
+![Live mixer with a prepared cue playing](docs/assets/screenshots/06-mixer.png)
 
-The native transport's mathematical model has 110 theorem declarations
-accepted by Lean 4.36.0 with empty transitive axiom sets. The scripted
-workstation audit returned zero. This is not a proof of the whole program,
-floating-point DSP, acoustic quality or real-time OS scheduling.
+The mixer has four controls: voice, music in your headphones or speakers, music sent to voice chat and the overall send level. Track preparation measures loudness and calculates a fixed gain for each file.
 
-| Document | Purpose |
+### See what reaches the virtual microphone
+
+![Live Diagnostics with voice, music and measured output](docs/assets/screenshots/10-diagnostics-reserve.png)
+
+*Original live Canvas export, 3840 × 2160.*
+
+Red shows the voice branch, blue the music branch and the gold contour the measured virtual microphone output. The plots show envelopes rather than calibrated oscilloscope traces. To enable the meters, open the command dock and enter `meters on`.
+
+### No resident CueWire service
+
+Press Ctrl+C in the terminal for a normal exit. Once temporary hotkeys are registered, Super+C terminates the managed CueWire scope. The launcher reuses compatible Python packages or installs verified local wheels into a private temporary environment. Native components build offline; system packages and default audio devices remain untouched. Session files are removed only after the scope is confirmed inactive.
+
+## Under the surface
+
+Rust and C handle PCM transport and mixing. Python handles the interface, process management and spectral processing. For the transport model, Lean 4.36.0 accepted **110 theorems with empty transitive axiom sets**. The scripted audit on the author’s workstation returned exit code 0. These proofs concern the transport model; they do not verify the entire program, floating-point DSP or acoustic quality.
+
+| Explore | What you will find |
 | --- | --- |
-| [Research index](docs/research/README.md) | History and primary evidence |
-| [Decision register](docs/research/decision-register.md) | Retained and rejected approaches |
-| [Architecture](docs/research/current-architecture.md) | Implemented DSP and audio transport |
-| [Formal contracts](formal/README.md) | Proof sources and scope |
-| [Audit](docs/research/audit.md) | Evidence, limits and release gates |
-| [Dependencies and licenses](docs/release-dependencies.md) | Host and third-party obligations |
-| [Publication capture](docs/publication-capture.md) | Real 4K Canvas export |
-| [Source launch acceptance](docs/research/source-launch-evidence.md) | Operator results |
+| [User guide](docs/user-guide.md) / [Русский](docs/user-guide.ru.md) | Setup and everyday use |
+| [Offline launch](docs/offline-launch.md) | Exact host requirements and private wheel fallback |
+| [Research index](docs/research/README.md) | Experiment history and evidence |
+| [Architecture](docs/research/current-architecture.md) | Implemented audio path |
+| [Formal contracts](formal/README.md) | Proofs and their boundaries |
+| [Audit](docs/research/audit.md) | Reproducibility and open gates |
+| [Dependencies and licenses](docs/release-dependencies.md) | Third-party obligations |
+| [Capture provenance](docs/assets/README.md) | Original 4K frames and hashes |
 
-Accepted runtime checkpoint: [7f01096f](https://github.com/quendoris/cue-wire/commit/7f01096f86880304651712eede41e1f3b5add580).
-Historical research is retained, not included as a runtime requirement.
+**Release status:** source launch and private wheel installation have been tested on the author’s workstation. A clean installation on an independent system, cancellation at each preparation stage, and review of release archive licenses and signatures remain open. The F acoustic module is experimental: universal echo cancellation has not been demonstrated, and end-to-end latency has not been established.
 
-## Status
-
-Source launch and private wheel fallback were exercised successfully on
-the operator workstation. This is not yet a signed standalone binary
-distribution. Clean independent installation, cancellation matrix and
-artifact-level license/integrity review remain release gates.
-
-[MIT License](LICENSE). Third-party components retain their own licenses.
+[MIT License](LICENSE) · Third-party components retain their own licenses.

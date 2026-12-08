@@ -1,114 +1,165 @@
-# CueWire — user guide
+# CueWire — from first launch to first sound
 
 [Русский](user-guide.ru.md) · [Home](../README.md)
 
-CueWire lets you send speech and assigned sounds through a virtual
-microphone. Its terminal workspace supports both keyboard and mouse.
+CueWire lets you speak into your microphone while sending music, memes or other sounds to voice chat. It runs in a terminal, but its tabs and tracks can be selected with a mouse. You do not need to know Rust, C, Python or PipeWire internals to use it.
 
-## 1. Prepare the application
+## 1. System requirements
 
-The supported source-launch target is Arch Linux x86-64 with PipeWire,
-WirePlumber, a Hyprland session with Lua dynamic bindings, and a user
-systemd manager. Python 3.14 is the current wheel-pack target. FFmpeg,
-Rust/C build tools and development headers are required.
-See [exact prerequisites](offline-launch.md).
+This version has been exercised on Arch Linux x86-64 with Hyprland, PipeWire, WirePlumber and a user systemd manager. Hyprland must support temporary Lua bindings. Windows, macOS and other desktop environments have not been verified. Before starting, make sure your microphone and playback device work.
 
-Open a terminal in the CueWire repository and choose an existing folder
-with at least one WAV file. The current library scans WAV files at the
-selected directory's top level, not every audio format recursively.
-For example, convert your own FLAC file without overwriting an existing WAV:
+The launcher builds from source. You will need Python, Bash, Cargo/rustc, a C compiler, pkg-config, FFmpeg, PipeWire (including CLI tools and libpipewire headers), WirePlumber and coreutils. The local wheel pack targets CPython 3.14 x86-64 with glibc; pip is required for preparing and installing wheels. See [offline-launch.md](offline-launch.md) for the exact requirements and pins. Lean, neural models and Pillow are not required for ordinary playback. Install any missing system packages yourself; CueWire does not invoke the system package manager.
+
+## 2. Get CueWire
+
+Open a terminal. If Git is installed and you have access to the repository, run these commands in order:
 
 ```bash
-ffmpeg -n -i "$HOME/Music/example.flac" -ar 48000 -ac 2 -c:a pcm_s16le "$HOME/Music/example.wav"
+git clone https://github.com/quendoris/cue-wire.git
+cd cue-wire
 ```
 
-If the pinned Python packages are missing and no local wheel pack exists,
-explicitly prepare it once (network access is required for this command):
+The first command downloads the source. The second changes your terminal’s working directory to `cue-wire`. A private repository requires authenticated access; a public release has not yet been announced. If using a downloaded source archive instead, extract it and open a terminal in the directory containing `run`. Use that directory for the remaining commands unless a step says otherwise.
+
+Check Python:
+
+```bash
+python3 --version
+```
+
+The current wheel pack targets 3.14.x. If your Python already has NumPy 2.3.5 and SciPy 1.17.0, CueWire can use it. Otherwise prepare the local libraries once:
 
 ```bash
 python3 tools/prepare_release_wheels.py
 ```
 
-## 2. Start
+This command downloads files from PyPI and checks their hashes without installing system packages. Internet access is needed for this step only. Reuse the local pack on subsequent launches.
+
+## 3. Prepare sounds
+
+You can use your own WAV files. If you would rather try the supplied demo signals first, create a separate folder:
 
 ```bash
-./run --library-dir "$HOME/Music"
+mkdir "$HOME/CueWire-sounds"
+python3 tools/cuewire_demo_tracks.py "$HOME/CueWire-sounds"
 ```
 
-Use your actual music folder. CueWire prepares its native components and
-opens the workspace. It does not install system packages or change the
-default microphone. You can explicitly reuse a compatible interpreter
-with `--acoustic-python /absolute/path/to/python`.
-After saving a valid folder and bindings, `./run` is normally enough.
+If the folder already exists, choose another empty folder or use an existing WAV library. The generator does not overwrite files. It produces Pulse, Harmonics and Sweep, with original files in different formats retained in `sources/`.
 
-## 3. Assign a sound
+CueWire currently scans WAV files in the selected folder, not recursively. Convert FLAC, MP3 or OGG before importing. For example, if Music contains `example.flac`:
 
-1. Open **Bindings** with a mouse click or Tab.
-2. Select a track with a click, or arrows and Space. Select several tracks to assign a group.
-3. Press a NumPad key. For a double press, capture the same key twice before confirming.
-4. Press Enter. If preparation is needed, wait for the ready status and confirm again.
-5. Check for `Active / saved`.
+```bash
+ffmpeg -n -i "$HOME/Music/example.flac" -ar 48000 -ac 2 -c:a pcm_s16le "$HOME/Music/example.wav"
+```
 
-For additional chords, open the command dock and enter `binds --free`.
-Conflicting gestures and single-key prefixes of other gestures are rejected.
-Super+C is reserved. To unbind, select every track in the group and press
-Delete or click [Unbind]. The files are not deleted; restart to remove
-already prepared old entries from the RUN list. Click Directory to open
-the path field (clipboard paste when wl-paste is available), or press d
-for manual entry; Enter confirms, Esc cancels.
+Replace the example filename with your actual file. `-n` prevents overwriting an existing output. The generator is unnecessary for an existing WAV library.
 
-## 4. Use it in a game
+## 4. First launch
 
-Choose CueWire's final virtual microphone in the game's voice settings,
-not the physical microphone or intermediate F source. Devices displays
-the actual node names. Use the game's voice test. Default devices remain
-unchanged. Restart when changing hardware; no automatic migration.
-Use your assigned gesture to toggle playback. NumPad decimal is the
-default stop key.
+```bash
+./run --library-dir "$HOME/CueWire-sounds"
+```
 
-## 5. Workspace
+Replace the path with your own sounds folder if needed. The equivalent `bash run` form accepts the same arguments. The launcher checks dependencies, compiles the native components and prepares tracks. It takes care of Cargo, the C bridge and any required virtual environment. Leave the terminal open while using CueWire.
 
-| Tab | Purpose |
+![Overview — initial workspace](assets/screenshots/01-overview.png)
+
+**What to check:** LIVE, engine availability and Socket status. Not all Overview checks run automatically; SKIP means that a check has not been performed.
+
+Six tabs appear across the top. Tab switches forward, Shift+Tab backward. You can also click tab names. Arrow keys work inside the active tab. Enter opens the command dock when not editing; Esc collapses it or cancels current input.
+
+## 5. Assign your first key
+
+Open **Bindings**. Folders are on the left and tracks on the right. Click Directory to change the path, or press `d` for manual entry and Enter to confirm. If wl-paste is available, clicking Directory may paste the clipboard path.
+
+![Bindings before assignment](assets/screenshots/03-bindings.png)
+
+1. Click a track or select it using arrows and Space.
+2. Press a physical NumPad key, for example 1 (not the number row). For a double press, tap the key twice before confirming.
+3. Make sure `Sequence` matches your intended keys, then press Enter. A new file may need preparation; wait for it to finish. The UI may complete the assignment automatically or prompt you to confirm again.
+4. Wait for `Active / saved`. Once out of assignment mode, use the recorded gesture to play the sound. The default stop key is NumPad decimal.
+
+![Two tracks selected for one gesture](assets/screenshots/04-assignment.png)
+
+In this example Pulse and Sweep are selected; `Sequence: KP_1` assigns one key to the group. Selecting multiple files is optional. A single-key binding cannot also be the first key of a longer gesture. If the keys conflict, choose an unused gesture or remove the existing binding.
+
+![Active saved sound groups](assets/screenshots/04a-assigned.png)
+
+`+1` by a name means another track belongs to the group. Select the entire group to replace or remove it. Delete (outside a text field) removes the binding, not the audio files. The same `Active / saved` status confirms the change. New files may require preparation, and old RUN entries can remain until restart.
+
+![Restored assignments after restart](assets/screenshots/04b-restored.png)
+
+After saving the folder and bindings, `./run` is normally sufficient. The `binds --free` command opens the expanded assignment mode. Super+C remains protected. If a key is already used by the desktop, resolve the conflict explicitly rather than overwriting system bindings.
+
+## 6. Connect a game or voice chat
+
+Open **Devices**; the Virtual source entry identifies the microphone to select.
+
+![Audio node names in Devices](assets/screenshots/02-devices.png)
+
+In the game's or chat application's microphone settings, select CueWire's virtual microphone. Do not select the physical microphone or intermediate F source (`cuewire-m91-e-source`). Node names differ between sessions; use the current Virtual source entry. CueWire does not change the system default microphone.
+
+Try the game’s built-in microphone test. Say a few words and trigger the assigned sound. If the test plays back both signals, setup is complete. Restart CueWire after changing hardware; streams are not moved automatically.
+
+## 7. Library and mixer
+
+![Prepared tracks in Library](assets/screenshots/05-library.png)
+
+Library shows prepared RUN entries and available files. Slot changes here may be staged for the next launch; use Bindings for ordinary gestures. A prepared slot number is not necessarily the NumPad key.
+
+![Mixer controls and current cue](assets/screenshots/06-mixer.png)
+
+In Mixer, Up/Down selects a control and Left/Right changes its target by five percentage points.
+
+| Control | What it changes |
 | --- | --- |
-| Overview | Runtime and connection status |
-| Devices | Audio device and virtual source names |
-| Bindings | Track and gesture assignments |
-| Library | Prepared tracks; slot changes may require restart |
-| Mixer | Independent voice, local music, sent music and master send |
-| Diagnostics | Real live measurements |
+| Voice | Voice level in the sent signal |
+| Music local | Music level you hear |
+| Music send | Music level other people receive |
+| Master send | Overall sent level |
 
-In Mixer, Up/Down selects the channel and Left/Right adjusts its target
-by five percentage points. Music local controls listening; Music send
-controls music sent to the virtual microphone. Voice controls the voice
-branch, Master send controls the final send.
+Set Music send to a moderate level at first, then use the game’s microphone test to find a balance. Normalization is calculated during track preparation and does not guarantee that all recordings will sound equally loud.
 
-Open the command dock with Enter, type `meters on` and confirm.
-Red is the voice send branch, blue the music send branch and gold the
-measured virtual output. These are envelope visualizations, not calibrated
-time-domain oscilloscope traces. Use `meters off` to stop measuring and
-Esc to collapse the command dock.
+## 8. Inspect real graphs
 
-## 6. Exit and troubleshooting
+Press Enter to open the command dock, type `meters on` and confirm. CueWire switches to Diagnostics. Try speaking into the microphone while playing a sound.
 
-Super+C terminates the managed scope, including preparation after
-temporary hotkey registration. Ctrl+C in the terminal exits normally.
-The private runtime is removed after verified scope inactivity;
-saved bindings and folder remain. If cleanup is unverified, inspect with:
+![Voice and virtual output](assets/screenshots/07-diagnostics-voice.png)
+
+Red is the voice send branch, blue is music send, and gold is the measured actual virtual microphone output. Purple represents visually overlapping voice and music branches.
+
+![Voice and music together](assets/screenshots/09-diagnostics-mixed.png)
+
+RMS is the root-mean-square level; PK is the peak level. Both are expressed in dBFS, relative to digital full scale. These plots show envelopes, not calibrated oscilloscope traces, and cannot establish latency or noise suppression quality. Stop measurement with `meters off`; Esc collapses the dock. No audio files are recorded by the meters.
+
+## 9. Exit
+
+Use Ctrl+C in the terminal for normal exit. After temporary hotkeys have been registered, Super+C terminates CueWire’s managed process group (systemd scope). This is CueWire’s temporary binding, not a universal desktop shortcut.
+
+Once the scope is confirmed inactive, the private runtime is removed. Your saved bindings and folder selection remain. To check the scope, run this from the project directory:
 
 ```bash
 bash tools/cuewire_scope.sh check
 ```
 
-Do not delete a potentially live runtime directory. For missing host
-tools, consult [prerequisites](offline-launch.md); for missing pinned
-Python packages, prepare the wheel pack or use a compatible interpreter.
-Resolve hotkey conflicts explicitly. If no cues are configured, select
-an existing WAV directory. For missing game audio, check the virtual
-source selection, Music send, Master send and live meters.
+Expect `INACTIVE`. If cleanup is unverified, do not manually remove a potentially active runtime directory.
 
-Report the error, system version and `git rev-parse HEAD`, not private
-profiles, voice recordings or an entire .audit directory. F is not a
-guaranteed acoustic echo canceller. Universal compatibility and measured
-end-to-end latency are not established.
+## 10. Troubleshooting
 
-[Research documentation](research/README.md).
+| Symptom | What to check |
+| --- | --- |
+| Missing host prerequisites | Missing programs in the message and [requirements](offline-launch.md) |
+| Pinned numpy/scipy missing | Prepare wheels or specify a compatible interpreter with `--acoustic-python /absolute/path/to/python` |
+| No cues configured | Select an existing WAV folder using `--library-dir` |
+| Gesture cannot be assigned | Physical NumPad, unused gesture, no prefix or desktop conflict |
+| Voice but no music | Active cue, Music send and Master send |
+| No sound in the game | Virtual source in Devices, game input, microphone test and meters on |
+| Cleanup unverified | Check scope; do not delete active files |
+
+Report the exact error, system version and `git rev-parse HEAD`. Do not publish private profiles, voice recordings or the whole `.audit` directory.
+
+## 11. Uninstall
+
+Exit CueWire and check that its scope is inactive. Keep a backup of any assignments, research or screenshots in `.audit` that you want to preserve. Then delete the downloaded CueWire directory using your file manager. A separate sounds folder stays on disk. Leave separately installed system packages alone unless you have checked that other programs do not need them.
+
+**Current limitations:** F is experimental acoustic preprocessing, not guaranteed echo cancellation. Independent clean installation and final release review remain open. [Research documentation](research/README.md) explains what has actually been proved and tested.

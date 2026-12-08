@@ -360,7 +360,7 @@ class LiveModel(Model):
         )
         if announce or was_online != self.report.connected:
             if self.report.connected:
-                self.add("LIVE: control socket responded; DSP remains offline")
+                self.add("LIVE: control socket responded; F input" if self.report.mic=="cuewire-m91-e-source" else "LIVE: control socket responded; DSP remains offline")
             else:
                 self.add("OFFLINE: " + self.backend.short(self.report.message, 74))
         if self.managed and was_online and not self.report.connected:
@@ -771,6 +771,7 @@ class KeyReader:
                     b"\x1bOC":"RIGHT",b"\x1bOD":"LEFT",
                     b"\x1b[1;2A":"UP",b"\x1b[1;2B":"DOWN",
                     b"\x1b[1;2C":"RIGHT",b"\x1b[1;2D":"LEFT",
+                    b"\x1b[3~":"DELETE",
                     b"\x1b[Z":"BACKTAB",b"\x1bOa":"UP",
                     b"\x1bOb":"DOWN",b"\x1bOc":"RIGHT",b"\x1bOd":"LEFT",
                 }

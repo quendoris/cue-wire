@@ -11,6 +11,7 @@ pub struct Track {
     pub sha256:String,
     pub measured:Measurement,
     pub plan:Plan,
+    pub local_plan:Plan,
 }
 fn err(e:impl std::fmt::Debug)->String {format!("{e:?}")}
 
@@ -86,7 +87,10 @@ fn analyze(path:&Path)->Result<Track,String>{
     let plan=normalization::plan(Measurement{
         true_peak_dbtp:measured.true_peak_dbtp+0.1,..measured
     }).map_err(err)?;
-    Ok(Track{stamp,sha256,measured,plan})
+    let local_plan=normalization::plan_local(Measurement{
+        true_peak_dbtp:measured.true_peak_dbtp+0.1,..measured
+    }).map_err(err)?;
+    Ok(Track{stamp,sha256,measured,plan,local_plan})
 }
 pub fn prepare(config:&Config)->Result<Library,String>{
     let mut library=Library::new();
@@ -97,6 +101,7 @@ pub fn prepare(config:&Config)->Result<Library,String>{
         let t=analyze(path).map_err(|e|format!("cue {id}: {e}"))?;
         eprintln!("[cuewire] cue {id}: I={:.1} LUFS TP={:.1} dBTP gain={:+.1} dB SHA256={}",
             t.measured.integrated_lufs,t.measured.true_peak_dbtp,t.plan.applied_db,t.sha256);
+        eprintln!("[cuewire] cue {id}: local gain={:+.1} dB; target=-8.3 LUFS before local slider",t.local_plan.applied_db);
         library.insert(*id,t);
     }
     Ok(library)

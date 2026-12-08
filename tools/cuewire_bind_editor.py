@@ -178,7 +178,7 @@ class Editor:
         if tracks<=self.selected:self.selected-=tracks
         else:self.selected|=tracks
         self.pending=[];self.binding=bool(self.selected)
-        self.message="Selected: press 1-2 keys, then Enter" if self.binding else "Playback mode"
+        self.message=("Selected: NumPad / F1-F12 / Chord, then Enter" if self.free else "Selected: press 1-2 keys, then Enter") if self.binding else "Playback mode"
 
     def captured(self,ch):
         if not self.binding or not self.selected:return
@@ -269,8 +269,14 @@ class Editor:
             if not self.allow_io:raise ValueError("Demo: no profile reads")
             if self.dirty:raise ValueError("Save or discard changes first")
             g,s,f=load()
-            if self.activate is not None:self.activate(g,s)
-            self.groups,self.stop=g,s;self.free=f or self.free;self.loaded=True;self.replace_pending=False
+            prior_free=self.free
+            self.free=f or self.free
+            try:
+                if self.activate is not None:self.activate(g,s)
+            except Exception:
+                self.free=prior_free
+                raise
+            self.groups,self.stop=g,s;self.loaded=True;self.replace_pending=False
             self.active_groups=list(g) if self.activate is not None else []
             self.selected.clear();self.binding=False;self.pending=[]
             self.message="Saved bindings restored" if self.activate is not None else "Draft loaded; not active"
@@ -325,6 +331,8 @@ class Editor:
                         elif kind=="key":self.keypad(value)
                         break
                 return False
+            if self.binding and self.free and key in tuple(f"F{i}" for i in range(1,13)):
+                self.captured(key);return False
             if self.binding and len(key)==1 and key in "0123456789":
                 self.message="Use physical registered NumPad"
                 return False

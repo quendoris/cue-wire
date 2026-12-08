@@ -167,6 +167,24 @@ def directory_cues(folder:str)->list[str]:
     return parse_cues([f"{i}={p}" for i,p in enumerate(files)])
 
 
+def restore_pcm_cues(cues:list[str])->list[str]:
+    """Prepare persisted group tracks as well as the explicitly selected library."""
+    import cuewire_bind_editor as editor
+    try:
+        groups,_,_=editor.load()
+    except FileNotFoundError:
+        return cues
+    occupied={int(v.partition("=")[0]) for v in cues}
+    paths={v.partition("=")[2] for v in cues}
+    result=list(cues)
+    for path in sorted({p for g in groups for p in g["tracks"]}-paths):
+        slot=next((i for i in range(512) if i not in occupied),None)
+        if slot is None:raise SessionError("Saved bindings exceed prepared track capacity (512)")
+        occupied.add(slot)
+        result.append(f"{slot}={path}")
+    return parse_cues(result) if result else []
+
+
 def private_profile_cues()->list[str]:
     """Only a user-owned 0600 JSON file in ignored .audit is accepted."""
     if PROFILE.is_symlink():
@@ -294,7 +312,7 @@ def stop_engine(child:subprocess.Popen)->None:
 
 
 def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
-               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False,acoustic_child=None)->int:
+               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False,acoustic_child=None,library_folder=None)->int:
     """Start supervisor and TUI IN THE SAME verified transient cgroup."""
     if not scope_active() or not scope_marked():
         raise SessionError("Refusing direct unscoped internal run")
@@ -341,7 +359,8 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
             try:
                 return cuewire_tui.run_demo(no_motion=no_motion,mono=mono,
                                             live=True,managed=True,workspace=True,
-                                            cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None))
+                                            cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None),
+                                            restore_state=True,initial_folder=library_folder)
             except RuntimeError:
                 if child.poll() is not None:
                     end=os.lseek(logfd,0,os.SEEK_END)
@@ -525,7 +544,12 @@ def main(argv:list[str]|None=None)->int:
                 import cuewire_dynamic_hotkeys as hotkeys
                 import cuewire_keymap
                 hotkeys.install(cuewire_keymap.read_profile(),a.hotkeys_token)
-            cues=directory_cues(a.library_dir) if a.library_dir is not None else (parse_cues(a.cue) if a.cue else private_profile_cues())
+            folder=a.library_dir
+            if a.pcm and folder is None and not a.cue:
+                from cuewire_workspace import read_folder
+                folder=read_folder() or None
+            cues=directory_cues(folder) if folder is not None else (parse_cues(a.cue) if a.cue else private_profile_cues())
+            if a.pcm:cues=restore_pcm_cues(cues)
             if not cues:
                 raise SessionError("No cues configured; use --configure --cue N=/absolute/audio.wav")
             mic,monitor=resolve_nodes(a.mic,a.monitor)
@@ -533,11 +557,11 @@ def main(argv:list[str]|None=None)->int:
                 import cuewire_acoustic_session as acoustic
                 with acoustic.launch(mic,a.acoustic_python,a.acoustic_bridge) as worker:
                     return run_inside(acoustic.SOURCE,monitor,cues,a.latency_ms,a.no_motion,a.mono,
-                                      workspace=True,pcm=True,normalize=a.normalize,acoustic_child=worker)
+                                      workspace=True,pcm=True,normalize=a.normalize,acoustic_child=worker,library_folder=folder)
             if a.pcm:
                 if a.normalize:
-                    return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,normalize=True)
-                return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True)
+                    return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,normalize=True,library_folder=folder)
+                return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,library_folder=folder)
             if a.workspace:
                 return run_inside(mic,monitor,cues,a.latency_ms,
                                   a.no_motion,a.mono,workspace=True)

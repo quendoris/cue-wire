@@ -48,6 +48,21 @@ class EditorTests(unittest.TestCase):
                 with self.assertRaises(ValueError):e.sequence("F8,F9",False)
                 self.assertEqual(e.sequence("F8,CTRL+F9",True),("F8","CTRL + F9"))
 
+    def test_shared_prefix_and_double_press_survive_profile_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);audit=root/"audit";audit.mkdir(mode=0o700)
+            for name in ("a.wav","b.wav","c.wav"):(root/name).touch()
+            with patch.object(k,"DIRECTORY",audit),patch.object(e,"PROFILE",audit/"draft.json"):
+                ed=e.Editor(str(root))
+                for name,gesture in (("a.wav",("1",)),("b.wav",("1","1")),("c.wav",("1","2"))):
+                    ed.select((root/name,))
+                    for n in gesture:ed.keypad(n)
+                    ed.confirm()
+                ed.persist()
+                self.assertEqual(e.load()[0],ed.groups)
+                with self.assertRaises(ValueError):
+                    e.validate(ed.groups+[{"gesture":["KP_1","KP_2"],"tracks":["/other.wav"]}],"KP_Decimal",False)
+
     def test_filters_preserve_groups_and_unicode_search(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)/"Музыка";root.mkdir()

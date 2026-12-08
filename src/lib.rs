@@ -54,7 +54,7 @@ pub fn valid_node(node:&str)->bool {
 }
 
 // Compact, bounded map of registered chords to pre-analyzed legacy slots.
-// A single chord may not also prefix a two-chord gesture.
+// Exact duplicate gestures are rejected; the router resolves shared prefixes.
 pub fn parse_group_map(raw:&str)->Result<Vec<(Vec<String>,Vec<u16>)>,String>{
     if raw=="-"{return Ok(Vec::new());}
     if raw.len()>MAX_GROUP_MAP{return Err("group map too long".into());}
@@ -68,7 +68,7 @@ pub fn parse_group_map(raw:&str)->Result<Vec<(Vec<String>,Vec<u16>)>,String>{
             || c=="KP_Decimal" || c=="SUPER+C"){
             return Err("invalid group chord".into());
         }
-        if out.iter().any(|(other,_)|seq.starts_with(other)||other.starts_with(&seq)){
+        if out.iter().any(|(other,_)|seq==*other){
             return Err("ambiguous group gesture".into());
         }
         let mut ids=Vec::new();

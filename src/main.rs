@@ -204,23 +204,37 @@ struct GroupRouter {
 enum GroupRoute { Legacy, Unassigned, Wait, Play(Vec<u16>) }
 impl GroupRouter {
     fn replace(&mut self,map:GroupMap){self.map=map;self.pending=None;self.exclusive=true;}
+    fn expire(&mut self,now:Instant)->Option<Vec<u16>>{
+        let (first,at)=self.pending.as_ref()?;
+        if now.saturating_duration_since(*at)<=Duration::from_millis(400){return None;}
+        let ids=self.map.iter().find(|(s,_)|s.len()==1 && s[0]==*first)
+            .map(|(_,ids)|ids.clone());
+        self.pending=None;
+        ids
+    }
     fn route(&mut self,chord:&str,now:Instant)->GroupRoute{
         if let Some((first,at))=self.pending.take(){
-            if now.saturating_duration_since(at)<=Duration::from_millis(400){
+            let elapsed=now.saturating_duration_since(at);
+            if elapsed<=Duration::from_millis(400){
+                if first==chord && elapsed<Duration::from_millis(40){
+                    self.pending=Some((first,at));
+                    return GroupRoute::Wait;
+                }
                 if let Some((_,ids))=self.map.iter().find(|(s,_)|
                     s.len()==2 && s[0]==first && s[1]==chord){
                     return GroupRoute::Play(ids.clone());
                 }
-                // An incomplete sequence must not trigger legacy playback.
+                // A nonmatching second key cancels this attempted sequence.
                 return GroupRoute::Wait;
             }
         }
-        if let Some((_,ids))=self.map.iter().find(|(s,_)|s.len()==1 && s[0]==chord){
-            return GroupRoute::Play(ids.clone());
-        }
-        if self.map.iter().any(|(s,_)|s[0]==chord){
+        // Only ambiguous singles wait. All other singles stay immediate.
+        if self.map.iter().any(|(s,_)|s.len()==2 && s[0]==chord){
             self.pending=Some((chord.into(),now));
             return GroupRoute::Wait;
+        }
+        if let Some((_,ids))=self.map.iter().find(|(s,_)|s.len()==1 && s[0]==chord){
+            return GroupRoute::Play(ids.clone());
         }
         if self.map.iter().any(|(s,_)|s.iter().any(|k|k==chord)){return GroupRoute::Wait;}
         if self.exclusive{GroupRoute::Unassigned}else{GroupRoute::Legacy}
@@ -243,6 +257,33 @@ fn choose_slot(ids:&[u16])->Result<u16,String>{
 mod group_tests {
     use super::*;
     #[test]
+    fn shared_prefix_double_tap_timeout_and_cancel(){
+        let now=Instant::now();
+        let at=|ms|now+Duration::from_millis(ms);
+        let mut r=GroupRouter::default();
+        r.replace(cuewire::parse_group_map("KP_1=0|KP_1,KP_1=1|KP_1,KP_2=2|KP_3=3|KP_4,KP_5=4").unwrap());
+        assert!(matches!(r.route("KP_3",at(0)),GroupRoute::Play(v) if v==vec![3]));
+        assert!(matches!(r.route("KP_1",at(0)),GroupRoute::Wait));
+        assert!(r.expire(at(400)).is_none());
+        assert_eq!(r.expire(at(401)),Some(vec![0]));
+        assert!(r.expire(at(402)).is_none());
+        assert!(matches!(r.route("KP_1",at(500)),GroupRoute::Wait));
+        assert!(matches!(r.route("KP_1",at(539)),GroupRoute::Wait));
+        assert!(matches!(r.route("KP_1",at(540)),GroupRoute::Play(v) if v==vec![1]));
+        assert!(r.expire(at(1000)).is_none());
+        assert!(matches!(r.route("KP_1",at(1100)),GroupRoute::Wait));
+        assert!(matches!(r.route("KP_2",at(1500)),GroupRoute::Play(v) if v==vec![2]));
+        assert!(matches!(r.route("KP_1",at(1600)),GroupRoute::Wait));
+        assert!(matches!(r.route("KP_9",at(1700)),GroupRoute::Wait));
+        assert!(r.expire(at(2200)).is_none());
+        assert!(matches!(r.route("KP_4",at(2300)),GroupRoute::Wait));
+        assert!(r.expire(at(2701)).is_none());
+        assert!(r.pending.is_none());
+        assert!(matches!(r.route("KP_1",at(2800)),GroupRoute::Wait));
+        r.replace(vec![]);
+        assert!(r.expire(at(3300)).is_none());
+    }
+    #[test]
     fn routes_single_pair_and_cancelled_prefix(){
         let now=Instant::now();
         let mut r=GroupRouter::default();
@@ -258,7 +299,8 @@ mod group_tests {
         assert!(matches!(r.route("KP_2",now),GroupRoute::Unassigned));
         assert!(matches!(r.route("KP_4",now),GroupRoute::Wait));
         assert!(matches!(r.route("KP_7",now+Duration::from_millis(401)),GroupRoute::Wait));
-        assert!(cuewire::parse_group_map("KP_4=1|KP_4,KP_7=2").is_err());
+        assert!(cuewire::parse_group_map("KP_4=1|KP_4,KP_7=2").is_ok());
+        assert!(cuewire::parse_group_map("KP_4,KP_7=1|KP_4,KP_7=2").is_err());
         assert!(cuewire::parse_group_map("KP_4=1|KP_7=1").is_err());
         for _ in 0..32{assert!([0,1].contains(&choose_slot(&[0,1]).unwrap()));}
         r.replace(vec![]);
@@ -453,6 +495,26 @@ impl Supervisor {
         Ok(())
     }
 
+    fn play_group(&mut self,ids:Vec<u16>)->String{
+        self.double_tap.0=None;
+        if ids.len()==1 && self.active_cue().is_some_and(|id|ids.contains(&id)){
+            self.stop_cue();
+            "OK group stopped".into()
+        }else{
+            match choose_slot(&ids).and_then(|id|self.play(id)){
+                Ok(s)=>format!("OK {s}"),
+                Err(e)=>format!("ERROR {e}"),
+            }
+        }
+    }
+
+    fn flush_group_timeout(&mut self,now:Instant){
+        if let Some(ids)=self.groups.expire(now){
+            let result=self.play_group(ids);
+            if result.starts_with("ERROR "){eprintln!("[cuewire] {result}");}
+        }
+    }
+
     fn apply(&mut self,ctl:Control)->(String,bool){
         if matches!(&ctl,Control::Play(_)|Control::Toggle(_)|Control::Stop|Control::Quit){
             self.double_tap.0=None;
@@ -477,19 +539,11 @@ impl Supervisor {
             Control::CapturePoll=>(self.capture.poll(),false),
             Control::Hotkey(n,double,chord)=>{
                 if self.capture.route(chord.clone()){return ("OK captured".into(),false);}
-                match self.groups.route(&chord,Instant::now()){
+                let now=Instant::now();
+                self.flush_group_timeout(now);
+                match self.groups.route(&chord,now){
                     GroupRoute::Wait=>{self.double_tap.0=None;("OK awaiting group sequence".into(),false)},
-                    GroupRoute::Play(ids)=>{
-                        self.double_tap.0=None;
-                        if ids.len()==1 && self.active_cue().is_some_and(|id|ids.contains(&id)){
-                            self.stop_cue();("OK group stopped".into(),false)
-                        }else{
-                            match choose_slot(&ids).and_then(|id|self.play(id)){
-                                Ok(s)=>(format!("OK {s}"),false),
-                                Err(e)=>(format!("ERROR {e}"),false)
-                            }
-                        }
-                    },
+                    GroupRoute::Play(ids)=>(self.play_group(ids),false),
                     GroupRoute::Unassigned=>{self.double_tap.0=None;("OK unassigned".into(),false)},
                     GroupRoute::Legacy=>if double{self.apply(Control::Tap(n))}else{self.apply(Control::Toggle(n))}
                 }
@@ -641,6 +695,9 @@ fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
             if let Some(answer)=message.answer {let _=answer.send(response.clone());}
             if !quiet {println!("[cuewire] {response}");}
             if quit {ended=true;}
+        }
+        if !ended && !INTERRUPTED.load(Ordering::SeqCst){
+            manager.flush_group_timeout(Instant::now());
         }
         thread::sleep(Duration::from_millis(if pcm {1} else {25}));
     }

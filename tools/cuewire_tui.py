@@ -847,7 +847,8 @@ class TerminalSession:
 
 def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
              managed:bool=False,workspace:bool=False,
-             cues:tuple[str,...]=(),workspace_tab:int=0,engine_alive=None)->int:
+             cues:tuple[str,...]=(),workspace_tab:int=0,engine_alive=None,
+             restore_state:bool=False,initial_folder=None)->int:
     if managed and not live:
         raise ValueError("Managed UI requires real authenticated live backend")
     state=LiveModel(motion=not no_motion,mono=mono,
@@ -861,6 +862,10 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
     if workspace:
         from cuewire_workspace import Workspace
         work=Workspace(state,cues)
+        if restore_state:
+            try:work.restore_state(initial_folder)
+            except (ValueError,OSError,RuntimeError) as exc:
+                raise RuntimeError("Saved CueWire state could not be restored: "+str(exc)) from exc
         work.switch(workspace_tab)
     reader=KeyReader()
     last_key=time.monotonic()

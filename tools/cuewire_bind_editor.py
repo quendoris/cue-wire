@@ -88,8 +88,8 @@ def validate(groups,stop,free):
             raise ValueError("Invalid gesture")
         seq=sequence(",".join(g["gesture"]),free)
         if any(overlaps(stop,c) for c in seq):raise ValueError("Gesture conflicts with immediate stop")
-        if any(all(overlaps(x,y) for x,y in zip(seq,p)) for p in seen):
-            raise ValueError("Gesture conflicts with an existing gesture or its prefix")
+        if any(len(seq)==len(p) and all(overlaps(x,y) for x,y in zip(seq,p)) for p in seen):
+            raise ValueError("Gesture conflicts with an existing gesture")
         tracks=g["tracks"]
         if not isinstance(tracks,list) or not 1<=len(tracks)<=LIMIT:raise ValueError("Invalid track group")
         for p in tracks:
@@ -125,6 +125,7 @@ class Editor:
     def __init__(self,folder=None,free=False,*,allow_io=True):
         self.allow_io=allow_io;self.loaded=False
         self.activate=None
+        self.on_folder=None
         self.active_groups=[]
         self.replace_pending=False
         self.folder=None;self.dirs=[];self.files=[];self.meta={}
@@ -151,6 +152,7 @@ class Editor:
                 elif e.name.lower().endswith(".wav") and e.is_file(follow_symlinks=False):
                     f=Path(e.path);st=e.stat(follow_symlinks=False)
                     files.append(f);meta[f]=(st.st_size,st.st_mtime_ns)
+        if self.on_folder is not None:self.on_folder(str(p))
         self.folder=p;self.dirs=sorted(dirs,key=lambda x:x.name.casefold())
         self.files=files;self.meta=meta;self.selected.clear()
         self.offset=self.tree_offset=self.cursor=0

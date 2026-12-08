@@ -274,6 +274,36 @@ class Workspace:
                 self.model.terminated=True
                 raise
 
+    def remember_folder(self,folder):
+        # Only an explicit directory selection writes a private profile.
+        save_folder(folder)
+        self.folder=folder
+        self.files=scan_wavs(folder)
+        self.library_loaded=True
+
+    def restore_state(self,initial_folder=None):
+        """Called once after the managed PCM engine is ready, never in demo."""
+        if not self.live or not self.model.managed:
+            raise RuntimeError("State restore requires managed live PCM")
+        editor=self.setup_editor(bind_editor.Editor())
+        self.binding_editor=editor
+        saved=read_folder()
+        folder=saved or initial_folder
+        if folder:
+            editor.open(folder)
+            self.folder=str(editor.folder)
+            self.files=scan_wavs(self.folder)
+            self.library_loaded=True
+        # Reading the saved profile never writes or plays a track.
+        try:
+            bind_editor.PROFILE.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            editor.action("load")
+            self.model.add("Saved bindings restored")
+        editor.on_folder=self.remember_folder
+
     def setup_editor(self,editor):
         if self.live and self.model.managed:
             editor.activate=self.activate_groups
@@ -426,6 +456,8 @@ class Workspace:
                     files=scan_wavs(folder)
                     self.folder=str(Path(folder).expanduser())
                     self.files=files
+                    if self.binding_editor is not None and self.binding_editor.on_folder is not None:
+                        self.binding_editor.open(self.folder)
                     m.add(f"Library: {len(files)} WAV files; nothing played")
                 except (ValueError,OSError) as exc:
                     m.add("REFUSED LIBRARY: "+display(exc)[:72])
@@ -717,7 +749,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.6a".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.6b".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2

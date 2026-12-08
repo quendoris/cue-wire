@@ -145,6 +145,15 @@ class SessionDefaultsAndScope(unittest.TestCase):
         self.assertIn("4=/tmp/test.wav",args)
         self.assertNotIn("set-default",args)
 
+    def test_restore_pcm_cues_merges_saved_paths_without_changing_slots(self):
+        import cuewire_bind_editor as editor
+        groups=[{"gesture":["KP_1"],"tracks":["/a.wav","/b.wav"]}]
+        with patch.object(editor,"load",return_value=(groups,"KP_Decimal",False)), \
+             patch.object(s,"parse_cues",side_effect=lambda x:x):
+            self.assertEqual(s.restore_pcm_cues(["7=/a.wav"]),["7=/a.wav","0=/b.wav"])
+        with patch.object(editor,"load",side_effect=FileNotFoundError):
+            self.assertEqual(s.restore_pcm_cues(["7=/a.wav"]),["7=/a.wav"])
+
     def test_inside_scope_requires_marker_and_never_steals_socket(self):
         with patch.object(s,"scope_active",return_value=True), \
              patch.object(s,"scope_marked",return_value=False):

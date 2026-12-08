@@ -3,7 +3,7 @@
 //! Not a native real-time PipeWire callback; fail closed on stalled I/O.
 use crate::loudness_live;
 use cuewire::{Config,mix_name,mixer::{
-    engine::{Gain,Gains,Output,TrackGain},stream::{Stream,MAX_BLOCK},
+    engine::{Gain,Gains,Output,TrackGain},stream::Stream,
     wav_stream::{WavDecoder,Pump},
 }};
 use std::{io::{self,Read,Write},os::fd::AsRawFd,

@@ -201,6 +201,29 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(work.staged)
         self.assertEqual(work.running_cues[4],Path("/test/current.wav"))
 
+    def test_managed_state_restores_and_explicit_folder_selection_persists(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);audit=root/"audit";audit.mkdir(mode=0o700)
+            a=root/"a";a.mkdir();b=root/"b";b.mkdir()
+            wav=a/"one.wav";wav.touch()
+            m=ui.LiveModel(managed=True)
+            work=w.Workspace(m,("0="+str(wav),))
+            with patch.object(keymap,"DIRECTORY",audit), \
+                 patch.object(w,"FOLDER_PROFILE",audit/"folder.json"), \
+                 patch.object(w.bind_editor,"PROFILE",audit/"groups.json"):
+                groups=[{"gesture":["KP_1"],"tracks":[str(wav)]}]
+                w.bind_editor.save(groups,"KP_Decimal",False)
+                w.save_folder(str(a))
+                with patch.object(work,"activate_groups") as activate:
+                    work.restore_state(str(b))
+                    activate.assert_called_once_with(groups,"KP_Decimal")
+                self.assertEqual(work.binding_editor.folder,a)
+                self.assertEqual(work.binding_editor.active_groups,groups)
+                self.assertTrue(work.binding_editor.loaded)
+                work.binding_editor.open(str(b))
+                self.assertEqual(w.read_folder(),str(b))
+                self.assertEqual(work.folder,str(b))
+
     def test_device_identifiers_wrap_and_scroll(self):
         m=ui.LiveModel()
         m.report=backend.LiveReport(True,"ready",mic="alsa_input."+"x"*120,

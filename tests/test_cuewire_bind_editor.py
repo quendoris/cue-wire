@@ -41,10 +41,61 @@ class EditorTests(unittest.TestCase):
                 x.action("save")
                 self.assertEqual(e.load()[0],x.groups)
                 self.assertEqual(e.PROFILE.stat().st_mode&0o777,0o600)
-                with self.assertRaises(ValueError):e.Editor().action("save")
+                other=e.Editor();other.action("save")
+                self.assertTrue(other.replace_pending)
+                self.assertEqual(e.load()[0],x.groups)
                 with self.assertRaises(ValueError):e.validate(x.groups,"KP_4",False)
                 with self.assertRaises(ValueError):e.sequence("F8,F9",False)
                 self.assertEqual(e.sequence("F8,CTRL+F9",True),("F8","CTRL + F9"))
+
+    def test_filters_preserve_groups_and_unicode_search(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)/"Музыка";root.mkdir()
+            for name in ("Волна.wav","Голос.wav","Песня.wav"):(root/name).touch()
+            ed=e.Editor(str(root))
+            ed.groups=[{"gesture":["KP_1"],"tracks":[str(root/"Волна.wav"),str(root/"Голос.wav")]}]
+            ed.active_groups=list(ed.groups)
+            self.assertEqual(len(ed.items()),2)
+            ed.select((root/"Песня.wav",))
+            ed.action("filter")
+            self.assertFalse(ed.selected)
+            self.assertFalse(ed.binding)
+            self.assertEqual(len(ed.items()),1)
+            self.assertEqual(len(ed.items()[0][0]),2)
+            ed.search="гОЛОС"
+            self.assertEqual(len(ed.items()),1)
+            ed.search=""
+            ed.action("filter")
+            self.assertEqual(ed.items(),[((root/"Песня.wav",),None)])
+            ed.action("filter")
+            canvas=ui.Canvas(100,25,0)
+            e.paint(ed,canvas)
+            shown=canvas.plain()
+            self.assertIn("Музыка",shown)
+            self.assertIn("Волна.wav",shown)
+            self.assertNotIn("[Apply]",shown)
+            self.assertNotIn("[7]",shown)
+            self.assertIn("[free]",shown)
+
+    def test_saved_profile_explicit_restore_and_replace(self):
+        with tempfile.TemporaryDirectory() as d:
+            audit=Path(d)/"audit";audit.mkdir(mode=0o700)
+            with patch.object(k,"DIRECTORY",audit),patch.object(e,"PROFILE",audit/"draft.json"):
+                old=[{"gesture":["KP_1"],"tracks":["/music/Волна.wav"]}]
+                e.save(old,"KP_Decimal",False)
+                ed=e.Editor()
+                with patch.object(ed,"activate") as activate:
+                    ed.action("load")
+                    activate.assert_called_once_with(old,"KP_Decimal")
+                self.assertEqual(ed.active_groups,old)
+                self.assertTrue(ed.loaded)
+                other=e.Editor()
+                other.action("save")
+                self.assertTrue(other.replace_pending)
+                self.assertEqual(e.load()[0],old)
+                other.action("save-replace")
+                self.assertEqual(e.load()[0],[])
+                self.assertFalse(other.replace_pending)
 
     def test_mouse_fragmentation_and_interrupt(self):
         reader=ui.KeyReader()

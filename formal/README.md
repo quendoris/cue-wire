@@ -81,3 +81,11 @@ divisor bound, specialized to the original 128 afterward. The original
 statements and definitions are preserved, no recursion limit is raised,
 and all 30 declarations are included in the dependency gate. At the time of that revision this was pending. The subsequent operator run
 accepted all 30; see the linked evidence record.
+
+## F02.1 — stream coordinates
+
+[StreamContracts.lean](StreamContracts.lean) extends the accepted F01.2 with
+an inductive successful-prefix model. See [F02 scope and source mapping](../docs/research/formal-f02.md).
+Run both modules via `LEAN_BIN="$(command -v lean)" bash check.sh` from formal.
+Compiler artifacts are confined to a temporary directory. F02 kernel results
+are pending; the existing F01.2 result is not being reopened or weakened.

@@ -1,0 +1,66 @@
+# F02.1 — absolute coordinate contracts
+
+Status: **new Lean proof candidate, kernel execution pending**.
+F01.2 remains unchanged and independently checked. Model maps to
+accepted M9.6e source at 7f01096f86880304651712eede41e1f3b5add580:
+[ring](../../tools/voice_m91_bridge_ring.h),
+[return/trim](../../tools/voice_m91_deadline.h),
+[active render](../../tools/voice_m92_active.h),
+[packet parser and send](../../tools/voice_m91_pw_deadline_bridge.c).
+
+## State and transitions
+
+Raw input R, published P, wet input W, wet read Q. All counters are Nat.
+Valid state requires:
+
+    P <= R; W <= R; Q = min(P,W)
+    R <= P+8192; R <= W+8192; R <= UINT64_MAX
+    P = wetCount + dryCount
+    Q = wetCount + discarded
+
+The wet occupancy bound W <= Q+8192 follows, as does the pre-trim
+space for a nonfuture returned packet. Sum inequalities avoid
+accidentally accepting a reversed cursor via truncated subtraction.
+
+| Operation | Guard / state change |
+| --- | --- |
+| Capture n | Positive, both raw capacity and unreturned lag fit, no raw input overflow; R += n. |
+| Return n | Packet offset equals W, 1..512, not future, fits wet ring before trim. W += n; Q = min(P,W); discarded += newQ-oldQ. |
+| Wet publication | P < W; emit raw coordinate P and wet coordinate Q; P++, Q++, wetCount++. |
+| Dry publication | W <= P < R; emit P without wet; P++, dryCount++. |
+| Startup | Stutter on PCM coordinates; no publication in this trace. |
+
+Return guards correspond to successful packet acceptance, not arbitrary
+untrusted bytes. C send also validates timestamp, source and layout;
+successful capture abstracts the complete packet writes. Startup here is
+an overapproximation (unrestricted silent stutter), not a proof of the
+128-call/8192-frame startup budgets. Render is the per-sample part of
+active_render, not the older dry whole-block policy. We do not yet model
+the gain state/fault guard or block atomicity. A fault ends the successful
+prefix; no claim about C side effects during a failing operation.
+
+## Proof obligations
+
+The candidate includes a preservation proof for each operation and then
+induction on any finite Run, not just selected sample counts. Validity
+is a property proved after transitions, not a premise about successors.
+Trace proof derives exact publication coordinates start+i, length equals
+cursor advance, and equality of two published coordinates implies the
+same trace index. Wet publication records two distinct state fields
+(P and Q) before proving equality. Return after the deadline trims to
+min(P,W), with exact discard delta. Both ring occupancies and the
+unreturned lag are bounded for every reachable valid state.
+
+Theorem names and every printed transitive axiom set are checked by
+formal/check.sh with warnings treated as errors. No claim of successful
+kernel execution until operator results are received.
+
+## Deliberate boundary
+
+Absolute cursor arithmetic is not a proof of physical slot refinement.
+Next F02.2: prove modulo-8192 injectivity on a live half-open interval;
+represent stored sample payloads, wrap and overwrite, and compare actual
+C operations against an independent coordinate oracle. Further obligations:
+startup limits, uint64 intermediate expressions, gain/availability
+compatibility, byte packet framing and fault termination. No scheduler,
+audio quality, or physical delivery guarantee follows from F02.1.

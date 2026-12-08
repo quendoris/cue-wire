@@ -198,11 +198,12 @@ type GroupMap=Vec<(Vec<String>,Vec<u8>)>;
 #[derive(Default)]
 struct GroupRouter {
     map:GroupMap,
+    exclusive:bool,
     pending:Option<(String,Instant)>,
 }
-enum GroupRoute { Legacy, Wait, Play(Vec<u8>) }
+enum GroupRoute { Legacy, Unassigned, Wait, Play(Vec<u8>) }
 impl GroupRouter {
-    fn replace(&mut self,map:GroupMap){self.map=map;self.pending=None;}
+    fn replace(&mut self,map:GroupMap){self.map=map;self.pending=None;self.exclusive=true;}
     fn route(&mut self,chord:&str,now:Instant)->GroupRoute{
         if let Some((first,at))=self.pending.take(){
             if now.saturating_duration_since(at)<=Duration::from_millis(400){
@@ -222,7 +223,7 @@ impl GroupRouter {
             return GroupRoute::Wait;
         }
         if self.map.iter().any(|(s,_)|s.iter().any(|k|k==chord)){return GroupRoute::Wait;}
-        GroupRoute::Legacy
+        if self.exclusive{GroupRoute::Unassigned}else{GroupRoute::Legacy}
     }
 }
 fn choose_slot(ids:&[u8])->Result<u8,String>{
@@ -245,18 +246,23 @@ mod group_tests {
     fn routes_single_pair_and_cancelled_prefix(){
         let now=Instant::now();
         let mut r=GroupRouter::default();
+        assert!(matches!(r.route("KP_2",now),GroupRoute::Legacy));
+        let mut empty=GroupRouter{exclusive:true,..GroupRouter::default()};
+        assert!(matches!(empty.route("KP_2",now),GroupRoute::Unassigned));
         r.replace(cuewire::parse_group_map("KP_1=01|KP_4,KP_7=2").unwrap());
         assert!(matches!(r.route("KP_1",now),GroupRoute::Play(v) if v==vec![0,1]));
         assert!(matches!(r.route("KP_4",now),GroupRoute::Wait));
         assert!(matches!(r.route("KP_7",now),GroupRoute::Play(v) if v==vec![2]));
         assert!(matches!(r.route("KP_4",now),GroupRoute::Wait));
         assert!(matches!(r.route("KP_2",now),GroupRoute::Wait));
-        assert!(matches!(r.route("KP_2",now),GroupRoute::Legacy));
+        assert!(matches!(r.route("KP_2",now),GroupRoute::Unassigned));
         assert!(matches!(r.route("KP_4",now),GroupRoute::Wait));
         assert!(matches!(r.route("KP_7",now+Duration::from_millis(401)),GroupRoute::Wait));
         assert!(cuewire::parse_group_map("KP_4=1|KP_4,KP_7=2").is_err());
         assert!(cuewire::parse_group_map("KP_4=1|KP_7=1").is_err());
         for _ in 0..32{assert!([0,1].contains(&choose_slot(&[0,1]).unwrap()));}
+        r.replace(vec![]);
+        assert!(matches!(r.route("KP_1",now),GroupRoute::Unassigned));
     }
 }
 struct Supervisor {
@@ -309,7 +315,7 @@ impl Supervisor {
         let bridge=spawn(&bridge_command(pid,config.latency_ms))
             .map_err(|e|format!("cannot launch pw-loopback bridge: {e}"))?;
         let mut owner=Self{
-            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),capture:CaptureGate::default(),groups:GroupRouter::default(),pcm:None
+            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),capture:CaptureGate::default(),groups:GroupRouter{exclusive:pcm,..GroupRouter::default()},pcm:None
         };
         owner.wait_for_graph(Duration::from_secs(4))?;
         if pcm {
@@ -433,6 +439,7 @@ impl Supervisor {
                             }
                         }
                     },
+                    GroupRoute::Unassigned=>{self.double_tap.0=None;("OK unassigned".into(),false)},
                     GroupRoute::Legacy=>if double{self.apply(Control::Tap(n))}else{self.apply(Control::Toggle(n))}
                 }
             },

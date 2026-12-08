@@ -36,8 +36,8 @@ For CPython 3.14 x86_64 glibc, exact wheel filenames and published
 SHA-256 are pinned in release/wheels-cp314-linux-x86_64.json. NumPy's
 selected PyPI file has published provenance; SciPy's selected file is
 listed without provenance. Digest verification is not a signature audit.
-Pins mirror historical research requirements and must be compared to
-actual audit/voice-dependencies.log. No wheels or model weights committed.
+Pins match the operator's pasted audit versions (CPython 3.14.10,
+NumPy 2.3.5, SciPy 1.17.0). No wheels or model weights committed.
 
 When preparing local wheels, preserve entire unmodified distributions and
 extract dist-info metadata/notices for review. NumPy/SciPy wheels may

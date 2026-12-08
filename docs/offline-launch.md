@@ -30,8 +30,7 @@ guarantee of disk cleanup. The old explicit session invocation is unchanged.
 ## Local wheel fallback
 
 Pins initially mirror the historical research requirements (numpy 2.3.5,
-scipy 1.17.0). Verify them against the successful workstation audit before
-release. A compatible explicit interpreter wins; otherwise host interpreter
+scipy 1.17.0). The operator's successful workstation audit reported these exact versions. A compatible explicit interpreter wins; otherwise host interpreter
 is checked, then optional local wheels. No silent RAW downgrade.
 If no compatible interpreter or reviewed local wheels exist, fail with
 instructions. Pillow/fonts are optional capture dependencies; Lean, test
@@ -61,5 +60,6 @@ Run Python operator tests, then both normal and fallback launches on the
 target machine, including a fresh checkout and interruption during build
 and installation. Verify actual systemd scope disappearance, hotkey release,
 socket/node cleanup, and removal of the session directory. The accepted
-audio math and 110 Lean sources are unchanged. New launcher integration
-requires its own verification.
+audio math and 110 Lean sources are unchanged. Both launch paths have now been exercised on the operator workstation.
+See [source launch evidence](research/source-launch-evidence.md).
+Fresh independent checkout, cancellation matrix and artifact review remain open.

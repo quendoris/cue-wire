@@ -132,3 +132,10 @@ This establishes the scripted gate's success on the operator workstation,
 not inspection of every underlying log, compiler warning, signature,
 individual count or physical check. The local SHA256SUMS and exact
 commit.txt remain to be reviewed; no log or screenshot uploaded.
+
+## Source launcher operator acceptance
+
+Existing-interpreter and private wheel paths reported successful on the
+operator workstation. Screenshot confirms private wheel installation,
+native build and cleanup; [evidence and limits](source-launch-evidence.md).
+User documentation may proceed; independent release gates remain open.

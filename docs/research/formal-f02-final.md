@@ -1,6 +1,6 @@
 # F02.3 — composition and bounded proof scope
 
-Status: 18 new theorem candidates, operator Lean 4.36.0 run pending.
+Status: F02.3a operator-accepted, 18/18 empty dependency sets.
 Accepted F01/F02/ring (92 declarations) sources are unchanged.
 
 The Machine contains actual logical cursor state from F02.1, two physical
@@ -57,5 +57,14 @@ reported. These are elaboration errors, not counterexamples.
 F02.3a explicitly changes the hypothesis/goal to its definitionally equal
 form and uses equality transport with the accepted blend_zero theorem.
 No definitions, hypotheses, theorem statements, audit gates or runtime
-sources changed. New kernel run pending. Evidence is operator-supplied,
+sources changed. At the time of repair the new kernel run was pending; F02.3a subsequently passed. Evidence is operator-supplied,
 not an independent execution.
+
+## Closure
+
+The operator's subsequent strict run at `04cffa6f0d861a3ad54639ef27899cc4bd810f8c` displays the ring
+23/23 and final 18/18 summaries and no visible error or warning. The
+script runs the earlier modules first and stops on failure. The four
+modules (110 declarations in total) are accepted at their existing scope.
+See [formal closure](formal-closure.md) for frozen blob IDs, screenshot
+SHA-256 and the remaining implementation audit. No new proof family added.

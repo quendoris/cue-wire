@@ -1,6 +1,6 @@
-# Exact arithmetic contracts — Lean 4.36.0
+# Native audio transport contracts — Lean 4.36.0
 
-Status: **F01.2 operator-accepted: 30/30 declarations, empty transitive axiom sets, no warnings or errors.**
+Status: **formal transport milestone closed: 110/110 theorem declarations accepted by the operator's strict Lean 4.36.0 gate, all with empty transitive axiom sets.** See [closure record](../docs/research/formal-closure.md).
 See [F01.2 evidence](../docs/research/formal-f01-evidence.md).
 The 2026-12-08 baseline compiled all 21 theorems with four warnings.
 Nine printed dependency sets: two empty, five propext, two propext and
@@ -13,8 +13,7 @@ The F01.2 result is specific to the frozen source and compiler below, not a proo
 
 ~~~bash
 cd formal
-lean --version
-lean AudioContracts.lean
+LEAN_BIN="$(command -v lean)" bash check.sh
 ~~~
 
 Use an already installed 4.36.0 toolchain. Installing it is an explicit
@@ -43,17 +42,14 @@ extraction or proof of IEEE-754 behavior, FFT result, acoustic fidelity,
 deadline performance, or entire ring/packet code. A green kernel run
 proves only the stated contracts.
 
-## Next obligations
+## Scope after closure
 
-1. F01.2 operator kernel check completed on 4.36.0; preserve the strict gate for all later revisions.
-2. Signed C/PCM byte encoding and machine integer refinement; independent
-   oracle cross-check of actual C at endpoints, all gains and directions.
-3. Inductive bounded raw/wet rings, wrap, late discard, no duplicate
-   coordinate, gap and fault behavior.
-4. Exact rational mask support and frame smoothing/weight bounds.
-5. Idealized mixer independence/sample ceiling, then explicit FP and
-   FFT/median semantics with source refinement.
-6. Independent physical speech-quality, deadline and lifecycle evidence.
+The four accepted modules are frozen for this milestone. The coordinate,
+ring and composition obligations described below have been discharged
+for the stated successful-prefix model. Actual C refinement, byte ABI,
+floating-point spectral estimation, physical timing and acoustic quality
+are not claimed proven. Keep these as implementation/empirical audit
+obligations; no new formal research family is required for this milestone.
 
 No epsilon-based equality claims; do not confuse exact sample identity
 with proof of voice quality.
@@ -86,7 +82,7 @@ accepted all 30; see the linked evidence record.
 
 [StreamContracts.lean](StreamContracts.lean) extends the accepted F01.2 with
 an inductive successful-prefix model. See [F02 scope and source mapping](../docs/research/formal-f02.md).
-Run both modules via `LEAN_BIN="$(command -v lean)" bash check.sh` from formal.
+Run the complete corpus via `LEAN_BIN="$(command -v lean)" bash check.sh` from formal.
 Compiler artifacts are confined to a temporary directory. F02.1a was accepted on the operator toolchain: 39/39 empty sets,
 F01 remains 30/30. See the evidence in the F02 document.
 
@@ -100,7 +96,7 @@ All 23 accepted on the operator toolchain, with empty axiom sets.
 
 ## F02.3 — bounded final composition
 
-[FinalContracts.lean](FinalContracts.lean) contains 18 candidates linking
+[FinalContracts.lean](FinalContracts.lean) contains 18 accepted theorems linking
 ring payloads, coordinates, wet availability, taper gain and output PCM.
 See [scope and stopping criteria](../docs/research/formal-f02-final.md).
-All four modules use the strict gate. New module pending kernel verification.
+All four modules passed the strict gate on the operator toolchain.

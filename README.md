@@ -49,5 +49,8 @@ Main was fast-forwarded preserving all 936 commits relative to its old head.
 Original docs remain in place. [Frozen historical README](https://github.com/quendoris/cue-wire/blob/7f01096f86880304651712eede41e1f3b5add580/README.md).
 No new private audio, event traces or profiles belong in public artifacts.
 MIT source license: [LICENSE](LICENSE); third-party rights are separate.
-Formal claims require actual kernel verification. Public presentation and
-release packaging are deferred.
+The [formal transport milestone](docs/research/formal-closure.md) is accepted:
+110 theorem declarations with empty transitive axiom sets on Lean 4.36.0,
+covering the stated arithmetic, successful-prefix coordinate and ring-memory
+models. This is not whole-program or acoustic-quality verification.
+Public presentation and release packaging remain deferred pending audit.

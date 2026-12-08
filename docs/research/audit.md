@@ -42,7 +42,7 @@ The script does not execute the real native audio client.
 | --- | --- | --- |
 | Off-mask identity | Base/residual copy-and-select checks; F01.2 axiom-free Lean model | Implementation refinement |
 | PCM range/taper | Native active header, arithmetic oracle, F01.2 axiom-free Lean model | Fresh workstation native compile/test; signed-byte refinement |
-| Coordinate conservation | Deadline counters and fixed regressions | Inductive ring/packet model; actual consumer verification |
+| Coordinate conservation | F02 accepted inductive coordinate/ring/composition model; deadline counters and regressions | Actual byte/packet and consumer refinement/verification |
 | Spectral equality | Reported exact E comparisons and two STFT probes | FP proof/version coverage and independent inputs |
 | Voice quality | M6/M8/E/F listening, reused scenes | New blind holdout; consonant/vowel preservation |
 | AEC | M5 failed gate and negative controls | No AEC in F |
@@ -112,3 +112,12 @@ screenshot hash and scope recorded in [ring evidence](formal-f02-ring.md).
 Final composition is a new candidate, not yet checked. No runtime changes.
 The formal investigation is bounded to the implemented core; see the
 [stopping criteria](formal-f02-final.md). Full workstation audit remains pending.
+
+## Formal transport milestone closed (F02.3a)
+
+Operator strict gate completed on Lean 4.36.0: 110/110 audited project
+theorems with empty axiom sets. The [closure record](formal-closure.md)
+identifies frozen sources and evidence. This discharges the stated model
+obligations, not whole-program verification. The remaining local audit,
+physical checks, licenses and release integrity are separate. No new
+proofs or runtime changes in the closure commit.

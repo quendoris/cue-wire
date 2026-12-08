@@ -90,7 +90,8 @@ def load():
 
 
 class Editor:
-    def __init__(self,folder=None,free=False):
+    def __init__(self,folder=None,free=False,*,allow_io=True):
+        self.allow_io=allow_io;self.loaded=False
         self.folder=None;self.dirs=[];self.files=[];self.meta={}
         self.groups=[];self.stop="KP_Decimal";self.free=free
         self.selected=set();self.search="";self.layout=0;self.sort=0
@@ -101,6 +102,7 @@ class Editor:
         if folder is not None:self.open(folder)
 
     def open(self,folder):
+        if not self.allow_io:raise ValueError("Demo: filesystem access disabled")
         p=Path(folder).expanduser()
         if not p.is_absolute():raise ValueError("Use an absolute directory")
         if p.is_symlink() or not p.is_dir():raise ValueError("Choose an existing non-symlink directory")
@@ -157,17 +159,23 @@ class Editor:
         elif name=="assign":
             if not self.selected:raise ValueError("Select tracks first")
             self.binding=True;self.pending=[]
-            self.message="Choose two NumPad keys below, or type the two digits"
+            self.message="Click two NumPad keys below; global shortcuts stay unchanged"
         elif name=="chord":
             if not self.free:raise ValueError("Use binds --free for expanded chords")
             self.field="gesture";self.text=""
         elif name=="stop":self.field="stop";self.text=self.stop
-        elif name=="save":save(self.groups,self.stop,self.free);self.dirty=False;self.message="Draft saved; not active"
+        elif name=="save":
+            if not self.allow_io:raise ValueError("Demo: no profile writes")
+            if not self.loaded and (PROFILE.exists() or PROFILE.is_symlink()):
+                raise ValueError("Existing draft: load it explicitly before editing")
+            save(self.groups,self.stop,self.free);self.loaded=True;self.dirty=False
+            self.message="Draft saved; not active"
         elif name=="load":
+            if not self.allow_io:raise ValueError("Demo: no profile reads")
             if self.dirty:raise ValueError("Save or discard changes first")
             g,s,f=load()
             if f and not self.free:raise ValueError("Open binds --free before loading free draft")
-            self.groups,self.stop=g,s;self.selected.clear();self.message="Draft loaded; not active"
+            self.groups,self.stop=g,s;self.loaded=True;self.selected.clear();self.message="Draft loaded; not active"
         elif name=="unbind":
             selected={str(p) for p in self.selected}
             new=[g for g in self.groups if not set(g["tracks"])<=selected]
@@ -221,10 +229,12 @@ class Editor:
                         break
                 return False
             if self.binding and len(key)==1 and key in "0123456789":
-                self.keypad(key);return False
+                self.message="Use on-screen keypad for drafts; global shortcuts are still live"
+                return False
             if key in ("UP","DOWN","LEFT","RIGHT"):
                 items=self.items()
-                step={"UP":-2,"DOWN":2,"LEFT":-1,"RIGHT":1}[key]
+                cols=getattr(self,"cols",2)
+                step={"UP":-cols,"DOWN":cols,"LEFT":-1,"RIGHT":1}[key]
                 self.cursor=max(0,min(max(0,len(items)-1),self.cursor+step))
                 self.offset=min(self.offset,self.cursor)
                 if self.cursor>=self.offset+getattr(self,"capacity",2):self.offset=self.cursor-getattr(self,"capacity",2)+1
@@ -240,8 +250,8 @@ def paint(e,canvas):
     from cuewire_workspace import display
     w,h=canvas.width,canvas.height
     e.targets=[]
-    if w<72 or h<20:
-        canvas.write(2,2,"Binding browser needs 72x20; Esc closes",ui.WARN);return
+    if w<64 or h<17:
+        canvas.write(2,2,"Binding browser needs 64x17 content area",ui.WARN);return
     bg=(26,43,47)
     for y in range(1,h-1):
         for x in range(1,w-1):canvas.cell(x,y," ",bg=bg)
@@ -270,6 +280,7 @@ def paint(e,canvas):
     items=e.items()
     cols=1 if e.layout==1 else 2 if e.layout in (0,3) else 3
     stride=1 if e.layout in (0,1) else 2 if e.layout==2 else 3
+    e.cols=cols
     cw=max(1,(w-left-8)//cols);capacity=max(1,rows//stride)*cols;e.capacity=capacity
     e.offset=min(e.offset,max(0,len(items)-capacity));e.cursor=min(e.cursor,max(0,len(items)-1))
     for j,(tracks,i) in enumerate(items[e.offset:e.offset+capacity]):
@@ -291,5 +302,5 @@ def paint(e,canvas):
         target(x,h-4,3,1,"["+n+"]","key",n,ui.SITE_ACCENT if e.binding else ui.MUTED);x+=4
     canvas.write(x+1,h-4,"Stop: "+e.stop,ui.MUTED,maxlen=w-x-3)
     canvas.write(3,h-3,display(e.message),ui.MUTED,maxlen=w-6)
-    label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending) if e.binding else "Click tracks / Space select / a assign / s save / Esc close")
+    label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending) if e.binding else "Click tracks / Space select / a assign / s save / : command")
     canvas.write(3,h-2,display(label),ui.SITE_ACCENT,maxlen=w-6)

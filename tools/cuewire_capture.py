@@ -54,7 +54,10 @@ def braille_mask(bits, cw, ch):
             if bits & bit:
                 x = (2*col+1)*cw//4
                 y = (2*row+1)*ch//8
-                draw.ellipse((x-radius,y-radius,x+radius,y+radius), fill=255)
+                if radius:
+                    draw.ellipse((x-radius,y-radius,x+radius,y+radius), fill=255)
+                else:
+                    draw.point((x,y), fill=255)
     return mask
 
 def render(canvas, fonts, size=SIZE):

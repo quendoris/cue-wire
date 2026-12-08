@@ -231,7 +231,7 @@ impl Pcm {
             None=>(TrackGain::UNITY,None),
             Some(library)=>{
                 let track=library.get(&id).ok_or("missing analyzed track; restart normalized session")?;
-                (track.plan.gain,Some(track.stamp))
+                (track.plan.gain.with_local(track.local_plan.gain),Some(track.stamp))
             }
         };
         let t=self.stream.start(id,gain).map_err(err)?;
@@ -254,11 +254,11 @@ impl Pcm {
             return "OK normalization=off mode=pcm".into();
         };
         match slot.or(self.active()){
-            None=>format!("OK normalization=on tracks={} target=-20.0LUFS",library.len()),
+            None=>format!("OK normalization=on tracks={} target=-20.0LUFS local_target=-8.3LUFS",library.len()),
             Some(id)=>match library.get(&id){
-                Some(t)=>format!("OK normalization=on slot={id} I={:.1}LUFS TP={:.1}dBTP gain={:+.2}dB boost_limited={} peak_limited={} sha256={}",
+                Some(t)=>format!("OK normalization=on slot={id} I={:.1}LUFS TP={:.1}dBTP gain={:+.2}dB boost_limited={} peak_limited={} local_gain={:+.2}dB local_peak_limited={} sha256={}",
                     t.measured.integrated_lufs,t.measured.true_peak_dbtp,t.plan.applied_db,
-                    t.plan.boost_limited,t.plan.peak_limited,t.sha256),
+                    t.plan.boost_limited,t.plan.peak_limited,t.local_plan.applied_db,t.local_plan.peak_limited,t.sha256),
                 None=>format!("ERROR cue {id} is not analyzed"),
             }
         }

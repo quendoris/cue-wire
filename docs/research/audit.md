@@ -1,0 +1,70 @@
+# Reproducible audit — research consolidation
+
+## Frozen evidence
+
+Accepted source: `7f01096f86880304651712eede41e1f3b5add580`. Original main: `bc9666344c866e23152e120bb703291f7d66f814`.
+GitHub compare: 936 ahead, 0 behind. Archive refs retain both.
+Other feature/archive refs preserved. Main advanced without force.
+
+Operator evidence 2026-12-08: 217 Python tests in 3.020 s, OK,
+incremental release build finished in 0.00 s with no visible warning.
+The chained command also invoked cargo test but the screenshot does not
+show the Rust count or fresh-build logs. Operator reported live UI works.
+Earlier screenshot showed no remaining matching processes after one exit;
+not exhaustive fault injection.
+
+Consolidation changes documentation/formal/audit files, not accepted audio
+or UI code. No fresh capture, independent physical benchmark or new test
+pass is claimed. Assistant runtime lacks Lean/Cargo; workstation verification
+pending. No tag, release or signature verification claim.
+
+## Manual local audit
+
+From repository root:
+~~~bash
+git switch main
+git pull --ff-only
+bash tools/audit_m96e.sh "$HOME/.venvs/cuewire-voice-lab/bin/python"
+~~~
+
+Requires existing voice environment and preinstalled Lean 4.5.0. No install,
+network fetch, device capture/playback or system settings. Fresh ignored
+audit directory, clean tracked files required, fresh Cargo target, explicit
+version/commit/hash logs. Check Rust all-targets, operator suite, relevant
+M8/M9 synthetic suites, native C selftest/build, formal sources. Stop on red;
+retain partial logs. Signature verification separately recorded, not
+assumed successful. Review axiom list and warnings before release.
+The script does not execute the real native audio client.
+
+## Obligation matrix
+
+| Claim | Prior evidence | Still required |
+| --- | --- | --- |
+| Off-mask identity | Base/residual copy-and-select checks | Lean model check; implementation refinement |
+| PCM range/taper | Native active header and historical C selftests | Fresh native compile/test; signed-byte refinement |
+| Coordinate conservation | Deadline counters and fixed regressions | Inductive ring/packet model; actual consumer verification |
+| Spectral equality | Reported exact E comparisons and two STFT probes | FP proof/version coverage and independent inputs |
+| Voice quality | M6/M8/E/F listening, reused scenes | New blind holdout; consonant/vowel preservation |
+| AEC | M5 failed gate and negative controls | No AEC in F |
+| Latency | Offline PCM readiness, native queue age | ADC-to-game end-to-end measurements and under-load misses |
+| Runtime/UX | 217-test screenshot, operator reports | Clean install, device changes, failure/exit matrix |
+| Privacy | Scope/token/profile policy | Actual cgroup, registry, bind/socket/default check |
+| Release | Git ancestry, historical SHA reports | Signed tag, artifact hashes, license closure |
+
+## Independent acoustic validation
+
+Preregister parameters and scenes before observing output. New recordings:
+silence, quiet speech, sustained vowels, consonants, clicks alone, mixed
+speech/clicks, speaker leakage. Same gain A/B raw/F. Report permission
+coverage, off-mask equality at the appropriate stage, changed samples,
+overflow, bypass, coordinate losses/duplicates and readiness quantiles.
+Changed sample count is not attenuation. Without an independent clean
+reference, mixed speech distortion remains unidentified. Separate listening
+from objective measures; do not fit to the new holdout.
+
+## Release boundary
+
+First resolve red tests and formal obligations; record source/versions and
+audit hashes. Review dependencies, licenses, history/privacy, clean
+installation, lifecycle, screenshots. Then decide signed tag and
+distribution. Cover/site work postponed. No new public private data.

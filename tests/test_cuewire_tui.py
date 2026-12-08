@@ -252,11 +252,11 @@ class QuendorisCompactTUIChecks(unittest.TestCase):
         canvas,_=t.paint(m,80,28,.25)
         ansi=canvas.ansi()
         # SGR can combine weight, foreground and background in one CSI:
-        # ESC[22;38;2;R;G;B;48;2;R;G;Bm. The old assertion
+        # ESC[22;27;38;2;R;G;B;48;2;R;G;Bm (normal video). The old assertion
         # erroneously required foreground/background to each start a CSI.
         self.assertRegex(
             ansi,
-            r"\x1b\[(?:1|22);38;2;\d{1,3};\d{1,3};\d{1,3};48;2;\d{1,3};\d{1,3};\d{1,3}m",
+            r"\x1b\[(?:1|22);27;38;2;\d{1,3};\d{1,3};\d{1,3};48;2;\d{1,3};\d{1,3};\d{1,3}m",
         )
         self.assertIn(";38;2;",ansi)
         self.assertIn(";48;2;",ansi)

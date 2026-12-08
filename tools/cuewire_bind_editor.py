@@ -185,7 +185,7 @@ class Editor:
         self.groups=[];self.stop="KP_Decimal";self.free=free
         self.selected=set();self.search="";self.layout=0;self.sort=0;self.filter=0
         self.offset=0;self.tree_offset=0;self.cursor=0;self.targets=[]
-        self.field=None;self.text="";self.pending=[];self.binding=False
+        self.field=None;self.text="";self.text_tail=0;self.pending=[];self.binding=False
         self.message="Choose Directory or use binds -d PATH. No automatic scan."
         self.dirty=False
         if folder is not None:self.open(folder)
@@ -306,6 +306,7 @@ class Editor:
             self.message="No absolute text path in clipboard; edit manually"
 
     def action(self,name):
+        if name in ("directory","search","chord","stop"):self.text_tail=0
         if name=="directory":self.field="directory";self.text=str(self.folder or "")
         elif name=="search":
             self.field="search";self.text=self.search
@@ -412,8 +413,16 @@ class Editor:
             if self.field:
                 if key=="ESC":self.cancel_field();return False
                 before=self.text
-                if key=="BACKSPACE":self.text=self.text[:-1]
-                elif key=="CTRL_U":self.text=""
+                pos=len(self.text)-min(len(self.text),self.text_tail)
+                if key=="LEFT":self.text_tail=min(len(self.text),self.text_tail+1)
+                elif key=="RIGHT":self.text_tail=max(0,self.text_tail-1)
+                elif key=="BACKSPACE":
+                    if pos:self.text=self.text[:pos-1]+self.text[pos:]
+                elif key=="DELETE":
+                    if pos<len(self.text):
+                        self.text=self.text[:pos]+self.text[pos+1:]
+                        self.text_tail=max(0,self.text_tail-1)
+                elif key=="CTRL_U":self.text="";self.text_tail=0
                 elif key=="ENTER":
                     field=self.field;value=self.text
                     if field=="directory":self.open(value)
@@ -423,7 +432,8 @@ class Editor:
                     elif field=="stop":
                         groups,stop=validate(self.groups,value,self.free);self.commit(groups,stop)
                     self.field=None;self.text=""
-                elif len(key)==1 and key.isprintable() and len(self.text)<4096:self.text+=key
+                elif len(key)==1 and key.isprintable() and len(self.text)<4096:
+                    self.text=self.text[:pos]+key+self.text[pos:]
                 if self.field=="search" and self.text!=before:self.offset=self.cursor=0
                 return False
             if key=="ESC":
@@ -528,5 +538,15 @@ def paint(e,canvas):
     stop_label="Stop: "+e.stop
     target(x,h-4,len(stop_label),1,stop_label,"action","stop",ui.MUTED)
     canvas.write(3,h-3,display(e.message),ui.MUTED,maxlen=w-6)
-    label=(e.field+": "+e.text+" | Enter / Esc" if e.field else "Sequence: "+",".join(e.pending)+" | Enter confirms | Esc cancels" if e.binding else "Click / Space select | Enter command")
-    canvas.write(3,h-2,display(label),ui.SITE_ACCENT,maxlen=w-6)
+    if e.field:
+        prefix=e.field+": "
+        value=display(prefix+e.text)
+        pos=len(prefix)+len(e.text)-min(len(e.text),e.text_tail)
+        length=w-6
+        start=max(0,pos-length+1)
+        canvas.write(3,h-2," "*length,ui.SITE_ACCENT)
+        canvas.write(3,h-2,value[start:start+length],ui.SITE_ACCENT)
+        canvas.mark_cursor(3+pos-start,h-2)
+    else:
+        label=("Sequence: "+",".join(e.pending)+" | Enter confirms | Esc cancels" if e.binding else "Click / Space select | Enter command")
+        canvas.write(3,h-2,display(label),ui.SITE_ACCENT,maxlen=w-6)

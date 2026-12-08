@@ -204,6 +204,24 @@ class EditorTests(unittest.TestCase):
         self.assertTrue(model.waiting_quit)
         self.assertEqual(work.binding_editor.sort,1)
 
+    def test_text_field_arrows_edit_in_place_without_changing_tab(self):
+        work=w.Workspace(ui.Model());work.switch(2)
+        ed=work.binding_editor
+        ed.action("search")
+        for ch in "ав":work.handle(ch)
+        work.handle("LEFT");work.handle("б")
+        self.assertEqual(ed.text,"абв")
+        self.assertEqual(work.tab,2)
+        frame,_=w.paint(work,100,32)
+        self.assertEqual([c.char for row in frame.cells for c in row if c.cursor],["в"])
+        work.handle("BACKSPACE")
+        self.assertEqual(ed.text,"ав")
+        work.handle("DELETE")
+        self.assertEqual(ed.text,"а")
+        work.handle("ENTER")
+        self.assertEqual(ed.search,"а")
+        self.assertIsNone(ed.field)
+
     def test_mouse_fragmentation_and_interrupt(self):
         reader=ui.KeyReader()
         self.assertEqual(reader.feed(b"\x1b[<0;12;"),[])

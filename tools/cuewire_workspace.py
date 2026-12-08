@@ -629,6 +629,9 @@ class Workspace:
         elif key in ("UP","DOWN"):
             self.scroll=max(0,self.scroll+(1 if key=="DOWN" else -1))
             return
+        elif key in ("LEFT","RIGHT"):
+            # Read-only scrolling tabs have no horizontal action.
+            return
         ui.apply_key(m,key)
 
     def rows(self)->list[str]:

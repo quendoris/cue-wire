@@ -57,15 +57,17 @@ impl Gains {
 /// Constant amplitude normalization for a single cue, prevalidated externally.
 /// At most +6.02 dB of boost. Unity does not claim LUFS analysis.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TrackGain(f64);
+pub struct TrackGain(f64,f64); // send, local
 impl TrackGain {
-    pub const UNITY: Self = Self(1.0);
+    pub const UNITY: Self = Self(1.0,1.0);
     pub fn new(value: f64) -> Result<Self, Error> {
         if value.is_finite() && (0.0..=2.0).contains(&value) {
-            Ok(Self(value))
+            Ok(Self(value,value))
         } else { Err(Error::InvalidTrackGain) }
     }
     pub fn value(self) -> f64 { self.0 }
+    pub fn local_value(self) -> f64 { self.1 }
+    pub fn with_local(self, local: Self) -> Self { Self(self.0,local.1) }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -184,8 +186,8 @@ impl Engine {
             let v = f64::from(x.voice) * voice * master;
             let m = ((left + right) * 0.5) * send * master;
             let mixed = v + m;
-            let la = left * local;
-            let lb = right * local;
+            let la = f64::from(x.music_left) * track_gain.1 * local;
+            let lb = f64::from(x.music_right) * track_gain.1 * local;
             let sg = self.send_safety.step(mixed.abs());
             let lg = self.local_safety.step(la.abs().max(lb.abs()));
             *y = Output {
@@ -233,6 +235,17 @@ mod tests {
         let e=one(Gains{master_send:Gain::ZERO,..unity()},x,TrackGain::UNITY);
         assert_eq!(e.virtual_mic,0.);
         assert_eq!((e.local_left,e.local_right),(a.local_left,a.local_right));
+    }
+    #[test]
+    fn local_track_gain_does_not_change_send(){
+        let x=sig(0.125,0.125,0.25);
+        let a=one(unity(),x,TrackGain::UNITY);
+        let b=one(unity(),x,TrackGain::UNITY.with_local(TrackGain::new(2.).unwrap()));
+        assert_eq!(a.virtual_mic,b.virtual_mic);
+        assert_eq!(a.voice_send_pre,b.voice_send_pre);
+        assert_eq!(a.music_send_pre,b.music_send_pre);
+        assert_eq!(b.local_left,2.*a.local_left);
+        assert_eq!(b.local_right,2.*a.local_right);
     }
     #[test]
     fn normalized_music_is_shared_but_does_not_change_voice() {

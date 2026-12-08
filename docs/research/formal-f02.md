@@ -1,6 +1,6 @@
 # F02.1 — absolute coordinate contracts
 
-Status: **new Lean proof candidate, kernel execution pending**.
+Status: **F02.1a operator-accepted, 39/39 empty dependency sets.**
 F01.2 remains unchanged and independently checked. Model maps to
 accepted M9.6e source at 7f01096f86880304651712eede41e1f3b5add580:
 [ring](../../tools/voice_m91_bridge_ring.h),
@@ -55,8 +55,7 @@ uniqueness proof uses direct constructive addition cancellation rather
 than the upstream simp proof.
 
 Theorem names and every printed transitive axiom set are checked by
-formal/check.sh with warnings treated as errors. No claim of successful
-kernel execution until operator results are received.
+formal/check.sh with warnings treated as errors. See the subsequent operator acceptance record below.
 
 ## Deliberate boundary
 
@@ -85,3 +84,16 @@ its validity proof, and retains all definitions, guards, 39 theorem
 statements and strict gate unchanged. Recheck on the operator toolchain
 is pending. This evidence is from the supplied text log, not a new
 independent kernel execution.
+
+## F02.1a acceptance — 2026-12-08
+
+Operator screenshot following the repair at `cd7e917edda6c7f2960d97a91206eff9e9c3e4b8` displays
+F01 30/30 and F02 39/39 empty dependency sets, returned shell prompt,
+no visible warnings/errors. Compiler pinned to 4.36.0 in the gate.
+F02 source Git blob ae79d99923f3d6f59391ab6d66d3c6a239b2f551;
+strict check blob 859cfbe622cf41424b648304078dd8a83a2a2efb.
+Supplied screenshot SHA-256:
+`fbe342946d62f89171a28fc0b06f409f737f208aa3370b1d1457011f8a5dabe6`.
+Screenshot not committed. This is operator evidence, not independent
+assistant kernel execution. F01/F02 accepted Lean sources unchanged.
+Next: [F02.2](formal-f02-ring.md).

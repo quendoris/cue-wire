@@ -87,5 +87,13 @@ accepted all 30; see the linked evidence record.
 [StreamContracts.lean](StreamContracts.lean) extends the accepted F01.2 with
 an inductive successful-prefix model. See [F02 scope and source mapping](../docs/research/formal-f02.md).
 Run both modules via `LEAN_BIN="$(command -v lean)" bash check.sh` from formal.
-Compiler artifacts are confined to a temporary directory. F02 kernel results
-are pending; the existing F01.2 result is not being reopened or weakened.
+Compiler artifacts are confined to a temporary directory. F02.1a was accepted on the operator toolchain: 39/39 empty sets,
+F01 remains 30/30. See the evidence in the F02 document.
+
+## F02.2 — physical slot arithmetic
+
+[RingContracts.lean](RingContracts.lean) adds 23 proof candidates:
+constructive modulo decomposition, slot and byte interval uniqueness,
+pointwise sample storage, batch append and discard preservation, and
+read correctness connected to F02.1. See [ring scope](../docs/research/formal-f02-ring.md).
+All three modules are included in the strict gate. Kernel run pending.

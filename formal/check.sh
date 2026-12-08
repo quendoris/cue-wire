@@ -30,4 +30,6 @@ check_module() {
 check_module AudioContracts.lean CueWire F01 \
   "$lean_bin" -DwarningAsError=true -o "$tmp/AudioContracts.olean" AudioContracts.lean
 check_module StreamContracts.lean CueWire.F02 F02 \
-  env LEAN_PATH="$tmp" "$lean_bin" -DwarningAsError=true StreamContracts.lean
+  env LEAN_PATH="$tmp" "$lean_bin" -DwarningAsError=true -o "$tmp/StreamContracts.olean" StreamContracts.lean
+check_module RingContracts.lean CueWire.F02.Ring F02-ring \
+  env LEAN_PATH="$tmp" "$lean_bin" -DwarningAsError=true RingContracts.lean

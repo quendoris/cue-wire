@@ -98,3 +98,9 @@ identity and screenshot digest. Standard-library diagnostic probes retain
 four propext results by design; these are not dependencies of any of the
 30 project theorems. No independent assistant kernel run or complete
 runtime refinement claimed. The full audit and F02 remain separate.
+
+## F02.1a accepted
+
+Operator strict gate displays 30/30 F01 and 39/39 F02 empty sets.
+See [evidence](formal-f02.md#f021a-acceptance--2026-12-08).
+F02.2 ring candidates are pending kernel verification. No runtime code changed.

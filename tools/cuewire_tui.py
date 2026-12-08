@@ -728,6 +728,10 @@ class KeyReader:
     def feed(self, data:bytes)->list[str]:
         results=[]
         for byte in data:
+            if byte in (3,4):
+                self.sequence.clear()
+                results.append("CTRL_C" if byte==3 else "CTRL_D")
+                continue
             if self.sequence:
                 self.sequence.append(byte)
                 seq=bytes(self.sequence)

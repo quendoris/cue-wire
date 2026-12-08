@@ -424,7 +424,7 @@ impl Supervisor {
                     GroupRoute::Wait=>{self.double_tap.0=None;("OK awaiting group sequence".into(),false)},
                     GroupRoute::Play(ids)=>{
                         self.double_tap.0=None;
-                        if self.active_cue().is_some_and(|id|ids.contains(&id)){
+                        if ids.len()==1 && self.active_cue().is_some_and(|id|ids.contains(&id)){
                             self.stop_cue();("OK group stopped".into(),false)
                         }else{
                             match choose_slot(&ids).and_then(|id|self.play(id)){

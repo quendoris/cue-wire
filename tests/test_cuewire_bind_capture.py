@@ -142,6 +142,28 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(req.call_args_list[0].args[0],f"prepare-track 1 {str(p).encode('utf-8').hex()}")
             self.assertEqual(req.call_args_list[3].args[0],f"prepare-track 2 {str(q).encode('utf-8').hex()}")
 
+    def test_confirmed_selection_resumes_once_and_cancel_never_assigns(self):
+        for cancelled in (False,True):
+            m=ui.LiveModel(managed=True);work=w.Workspace(m)
+            with patch.object(e,"keypad_present",return_value=True):work.switch(2)
+            ed=work.binding_editor;ed.allow_io=False
+            track=Path("/music/new.wav")
+            calls=[]
+            def activate(groups,stop):
+                if track not in work.running_cues.values():
+                    work.request_preparation([str(track)])
+                calls.append(groups)
+            ed.activate=activate
+            ed.select((track,));ed.captured("KP_4")
+            with patch.object(protocol,"request",side_effect=["OK preparing 0","OK prepared 0"]):
+                ed.handle("ENTER")
+                self.assertEqual(calls,[])
+                if cancelled:ed.action("clear")
+                self.assertTrue(work.poll_preparation(1.0))
+            self.assertEqual(len(calls),0 if cancelled else 1)
+            self.assertFalse(ed.selected)
+            self.assertEqual(work.running_cues[0],track)
+
     def test_failed_prepare_clears_queue_without_publishing(self):
         m=ui.LiveModel(managed=True);work=w.Workspace(m,("511=/music/existing.wav",))
         with patch.object(protocol,"request",side_effect=["OK preparing 0","ERROR prepare 0: invalid WAV"]):

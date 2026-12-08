@@ -152,17 +152,21 @@ def conflicts(mapping:dict[str,str],existing:list[dict])->list[str]:
     window-close chord. For that case a reported ignore_mods is rejected.
     Numeric-only / multi-key chords cannot be certified by this scanner.
     """
+    return chord_conflicts(desired(mapping),existing)
+
+
+def chord_conflicts(entries:dict[str,str],existing:list[dict],*,allow_owned=False)->list[str]:
     result=[]
     for row in existing:
         if not isinstance(row,dict):
             raise HotkeyError("Malformed bind row")
         key=base_of(row)
         desc=str(row.get("description",""))
-        if desc.startswith(PREFIX):
+        if desc.startswith(PREFIX) and not allow_owned:
             result.append("Previous dynamic CueWire bindings remain; use recover")
         if row.get("mouse") or key.startswith(("MOUSE:","SWITCH:","MOUSE_")):
             continue
-        for action,chord in desired(mapping).items():
+        for action,chord in entries.items():
             base,mask,ignore=split(chord)
             if key not in (base,NUMPAD_ALIASES.get(base,base)):
                 # Opaque code: binds may overlap the intended physical
@@ -236,10 +240,10 @@ def marked(rows:list[dict],token:str)->list[dict]:
 EXEC_DISPATCHERS=frozenset(("__lua","HL.Dispatcher(exec_cmd)"))
 
 
-def verification(mapping:dict[str,str],token:str,rows:list[dict])->list[str]:
+def verification(mapping:dict[str,str],token:str,rows:list[dict],extra=())->list[str]:
     owned=marked(rows,token)
     problems=[]
-    expected=registrations(mapping)
+    expected=registrations(mapping)+free_registrations(extra)
     if len(owned)!=len(expected):
         problems.append(f"Expected {len(expected)} registrations, found {len(owned)}")
     for action,chord,suffix in expected:
@@ -265,6 +269,66 @@ def verification(mapping:dict[str,str],token:str,rows:list[dict])->list[str]:
         if issues:
             problems.append(chord+": "+", ".join(issues))
     return problems
+
+
+class FreeMutationError(HotkeyError):
+    """Registration may be partial: the foreground owner must shut down."""
+
+
+def free_registrations(chords)->list[tuple[str,str,str]]:
+    result=[]
+    for chord in sorted(set(chords)):
+        canonical=keymap.parse_key(chord)
+        if canonical!=chord or canonical.endswith(" x2") or canonical in keymap.KEYS:
+            raise HotkeyError("Invalid extra free chord")
+        label="free:"+canonical.replace(" ","")
+        result.append(("cue:0",canonical,label))
+        parts=canonical.split(" + ")
+        alias=NUMPAD_ALIASES.get(parts[-1].upper())
+        if alias:result.append(("cue:0"," + ".join([*parts[:-1],ALIAS_SPELLINGS[alias]]),label+" alias"))
+    return result
+
+
+def render_free_add(chords,token,ident)->str:
+    validate_token(token);validate_token(ident)
+    lines=[f"local owner = assert(_G.{GLOBAL})",
+           f"assert(owner.token == {lua_string(token)}, 'CueWire owner changed')"]
+    for action,actual,label in free_registrations(chords):
+        canonical=label.split(" ",1)[0][5:]
+        command=shlex.join([sys.executable,str(SCRIPT),"dispatch",ident,action,canonical])
+        flags=("{ dont_inhibit = true, repeating = false, description = "+
+               lua_string(description(token,label))+" }")
+        lines.append("owner.handles[#owner.handles + 1] = assert(hl.bind("+
+                     lua_string(actual)+", hl.dsp.exec_cmd("+lua_string(command)+"), "+flags+"))")
+    return "; ".join(lines)
+
+
+def extend_free(mapping,token,known,wanted,rows=None):
+    """Register only explicitly confirmed chords in the existing owner.
+    Never grab a physical keyboard or install a catch-all binding.
+    An uncertain partial change is fatal to the enclosing session.
+    """
+    require_inside()
+    ident=invocation()
+    known=set(known);wanted=set(wanted)
+    if len(known|wanted)>200:raise HotkeyError("Too many free registrations")
+    current=bindings() if rows is None else rows
+    if verification(mapping,token,current,known):
+        raise HotkeyError("Managed registration changed")
+    extra=wanted-known
+    if not extra:return known
+    free_registrations(extra)  # validates before mutation
+    hazards=chord_conflicts({c:c for c in extra},current,allow_owned=True)
+    if hazards:raise HotkeyError("Free chord conflicts: "+"; ".join(hazards[:5]))
+    # The original guardian already knows this exact token; all added
+    # handles join its list before any subsequent validation.
+    try:
+        lua_eval(render_free_add(extra,token,ident))
+        if verification(mapping,token,bindings(),known|extra):
+            raise HotkeyError("Free registration not verified")
+    except (HotkeyError,OSError,RuntimeError) as exc:
+        raise FreeMutationError("Free registration uncertain; stop owned session") from exc
+    return known|extra
 
 
 def install(mapping:dict[str,str],token:str)->None:
@@ -406,7 +470,7 @@ def recover()->None:
         tokens=set()
         for row in rows:
             desc=str(row.get("description",""))
-            match=re.fullmatch(re.escape(PREFIX)+r"([0-9a-f]{32}) (?:cue:[0-9]|stop|panic)(?: alias)?",desc)
+            match=re.fullmatch(re.escape(PREFIX)+r"([0-9a-f]{32}) (?:cue:[0-9]|stop|panic|free:[A-Za-z0-9_+]{1,80})(?: alias)?",desc)
             if match:
                 tokens.add(match.group(1))
         for token in tokens:

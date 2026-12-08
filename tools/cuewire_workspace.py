@@ -169,7 +169,11 @@ class Workspace:
                 raise ValueError("Track not prepared: add via Library, save library, restart")
             encoded.append(",".join(c.replace(" ","") for c in g["gesture"])+"="+
                            "".join(str(paths[p]) for p in g["tracks"]))
-        result=protocol.request("group-map "+("|".join(encoded) or "-"),timeout_seconds=.5)
+        try:
+            result=protocol.request("group-map "+("|".join(encoded) or "-"),timeout_seconds=.5)
+        except protocol.ConsoleError as exc:
+            self.model.terminated=True
+            raise ValueError("Uncertain group-map acknowledgement; closing session") from exc
         if result!="OK groups applied":
             raise ValueError("Engine rejected group map: "+display(result)[:80])
 
@@ -190,8 +194,8 @@ class Workspace:
         self.capture_selection=selection
         self.capture_poll_at=0.0
 
-    def poll_capture(self,now:float)->bool:
-        if self.capture_selection is None or now<self.capture_poll_at:return False
+    def poll_capture(self,now:float,*,force=False)->bool:
+        if self.capture_selection is None or (not force and now<self.capture_poll_at):return False
         self.capture_poll_at=now+.08
         response=protocol.request("capture-poll",timeout_seconds=.5)
         prefix="OK capture "
@@ -266,10 +270,10 @@ class Workspace:
         """Handle workspace commands only. Original dock/history remain intact."""
         entered=command.strip()
         m=self.model
-        if entered in ("binds save","binds load","binds apply"):
+        if entered in ("binds save","binds save --replace","binds load","binds apply"):
             try:
                 self.switch(2)
-                self.binding_editor.action(entered.split()[1])
+                self.binding_editor.action("save-replace" if entered.endswith("--replace") else entered.split()[1])
                 m.add(display(self.binding_editor.message))
                 m.focus="window"
             except (ValueError,OSError,RuntimeError) as exc:
@@ -278,11 +282,12 @@ class Workspace:
         if entered=="binds" or entered.startswith("binds "):
             try:
                 folder,free=bind_editor.options(entered)
-                if self.binding_editor is not None and self.binding_editor.dirty:
-                    if folder is not None or free!=self.binding_editor.free:
-                        raise ValueError("Save or discard the current binding draft first")
-                else:
+                if self.binding_editor is None:
                     self.binding_editor=self.setup_editor(bind_editor.Editor(folder,free,allow_io=self.live))
+                else:
+                    # Preserve the live map and unsaved edits across navigation.
+                    if folder is not None:self.binding_editor.open(folder)
+                    if free and not self.binding_editor.free:self.binding_editor.action("free")
                 self.switch(2)
                 m.focus="window"
             except (ValueError,OSError,RuntimeError) as exc:
@@ -427,11 +432,10 @@ class Workspace:
                 # Drain both bounded queued keys before confirming. This also
                 # handles a physical key followed immediately by Enter.
                 for _ in range(3):
-                    if not self.poll_capture(float("inf")):break
+                    if not self.poll_capture(time.monotonic(),force=True):break
                 self.capture_poll_at=0.0
                 self.binding_editor.handle(key)
             elif self.binding_editor.handle(key):
-                self.binding_editor=None
                 self.switch(0)
             return
         if self.tab!=4 and key in ("LEFT","RIGHT"):

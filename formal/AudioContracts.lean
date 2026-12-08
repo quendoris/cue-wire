@@ -83,22 +83,56 @@ theorem gainStep_frontier (previous : Nat) :
 def correctionMagnitude (distance gain : Nat) : Nat :=
   distance * gain / 128
 
--- Direct induction on the actual Lean 4.36 Nat.div.go fuel.
--- Avoid div_add_mod/div_eq_ite: their library proofs use simp.
-theorem divGo_bound (fuel x : Nat) (hx : x < fuel) :
-    128 * Nat.div.go 128 (by decide) fuel x hx ≤ x := by
+-- The standard cancellation lemmas were measured to use propext.
+-- These are structural induction on Nat, with only equality transport.
+theorem sub_add_cancel_exact (a b : Nat) (h : b ≤ a) :
+    a - b + b = a := by
+  induction b generalizing a with
+  | zero => rfl
+  | succ b ih =>
+    cases a with
+    | zero => exact False.elim (Nat.not_succ_le_zero b h)
+    | succ a =>
+      calc
+        (a.succ - b.succ) + b.succ = (a - b) + b.succ :=
+          congrArg (fun z : Nat => z + b.succ) (Nat.succ_sub_succ_eq_sub a b)
+        _ = a.succ := congrArg Nat.succ (ih a (Nat.le_of_succ_le_succ h))
+
+theorem add_sub_cancel_exact (a b : Nat) : a + b - b = a := by
+  induction b with
+  | zero => rfl
+  | succ b ih =>
+    calc
+      a + b.succ - b.succ = (a + b) - b :=
+        Nat.succ_sub_succ_eq_sub (a + b) b
+      _ = a := ih
+
+-- Induct on the actual Lean 4.36 Nat.div.go fuel, with an abstract
+-- positive divisor. Keep 128 out of induction and equality elaboration
+-- so the kernel need not unfold a large numeral during proof search.
+theorem divGo_bound_general (k : Nat) (hk : 0 < k)
+    (fuel x : Nat) (hx : x < fuel) :
+    k * Nat.div.go k hk fuel x hx ≤ x := by
   induction fuel generalizing x with
   | zero => exact False.elim (Nat.not_lt_zero _ hx)
   | succ fuel ih =>
     rw [Nat.div.go]
-    cases (inferInstance : Decidable (128 ≤ x)) with
+    cases (inferInstance : Decidable (k ≤ x)) with
     | isTrue h =>
       rw [chooseDTrue h, Nat.mul_succ]
-      have hrec := ih (x - 128)
-        (Nat.div_rec_fuel_lemma (by decide : 0 < 128) h hx)
-      exact Nat.sub_add_cancel h ▸ Nat.add_le_add_right hrec 128
+      have hsmall : x - k < fuel := Nat.div_rec_fuel_lemma hk h hx
+      have hrec : k * Nat.div.go k hk fuel (x - k) hsmall ≤ x - k :=
+        ih (x - k) hsmall
+      calc
+        k * Nat.div.go k hk fuel (x - k) hsmall + k ≤ (x - k) + k :=
+          Nat.add_le_add_right hrec k
+        _ = x := sub_add_cancel_exact x k h
     | isFalse h =>
       rw [chooseDFalse h, Nat.mul_zero] <;> exact Nat.zero_le _
+
+theorem divGo_bound (fuel x : Nat) (hx : x < fuel) :
+    128 * Nat.div.go 128 (by decide) fuel x hx ≤ x :=
+  divGo_bound_general 128 (by decide) fuel x hx
 
 theorem div128_bound (x : Nat) : 128 * (x / 128) ≤ x := by
   change 128 * Nat.div x 128 ≤ x
@@ -134,7 +168,7 @@ theorem blend_ascending (x w g : Nat) (h : x ≤ w) (hg : g ≤ 128) :
       x + correctionMagnitude (w - x) g ≤ x + (w - x) :=
         Nat.add_le_add_left (correction_le_distance (w - x) g hg) x
       _ = (w - x) + x := Nat.add_comm _ _
-      _ = w := Nat.sub_add_cancel h
+      _ = w := sub_add_cancel_exact w x h
 
 theorem blend_descending (x w g : Nat) (h : ¬ x ≤ w) (hg : g ≤ 128) :
     w ≤ blend x w g ∧ blend x w g ≤ x := by
@@ -150,9 +184,9 @@ theorem blend_descending (x w g : Nat) (h : ¬ x ≤ w) (hg : g ≤ 128) :
       w + c ≤ w + (x - w) :=
         Nat.add_le_add_left (correction_le_distance (x - w) g hg) w
       _ = (x - w) + w := Nat.add_comm _ _
-      _ = x := Nat.sub_add_cancel hw
+      _ = x := sub_add_cancel_exact x w hw
     have hs := Nat.sub_le_sub_right hc c
-    rw [Nat.add_sub_cancel] at hs
+    rw [add_sub_cancel_exact] at hs
     exact hs
   · exact Nat.sub_le _ _
 
@@ -269,6 +303,9 @@ theorem counts_conserve (s : Counts) (available : Bool)
 #print axioms gainStep_ready
 #print axioms gainStep_rise
 #print axioms gainStep_frontier
+#print axioms sub_add_cancel_exact
+#print axioms add_sub_cancel_exact
+#print axioms divGo_bound_general
 #print axioms divGo_bound
 #print axioms div128_bound
 #print axioms correction_le_distance

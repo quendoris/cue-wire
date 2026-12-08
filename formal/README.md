@@ -63,3 +63,20 @@ An independent exact finite C check now exists at
 See [executed evidence](../docs/research/native-arithmetic-evidence.md).
 This strengthens the model-to-implementation link for the tested arithmetic
 domain; it is still not a Lean kernel check or full C refinement.
+
+## F01.1 operator run and F01.2 revision
+
+At fd2ae95, the operator's Lean 4.36.0 run reported 21/27 empty
+dependency sets. Quot.sound and Classical.choice were absent from all
+printed sets. One elaboration error (maximum recursion depth, line 99)
+introduced sorryAx into the division-bound chain (six affected theorems);
+three of these also depended on propext via Nat.sub_add_cancel and
+Nat.add_sub_cancel. LibraryAxioms.lean independently identified both
+cancellation dependencies and confirmed Nat.div.go and its fuel lemma
+have empty axiom sets. The strict gate correctly failed.
+
+F01.2 introduces two structural cancellation proofs and a general positive
+divisor bound, specialized to the original 128 afterward. The original
+statements and definitions are preserved, no recursion limit is raised,
+and all 30 declarations are included in the dependency gate. New revision
+pending operator kernel run; no zero-axiom result is claimed yet.

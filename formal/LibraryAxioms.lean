@@ -17,3 +17,8 @@ import Init.Data.Nat.Div
 #print axioms Nat.add_le_add_left
 #print axioms Nat.add_le_add_right
 #print axioms Nat.le_antisymm
+
+#print axioms Nat.succ_sub_succ_eq_sub
+#print axioms Nat.le_of_succ_le_succ
+#print axioms Nat.not_succ_le_zero
+#print axioms Nat.mul_succ

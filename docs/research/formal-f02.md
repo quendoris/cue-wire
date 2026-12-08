@@ -49,7 +49,10 @@ cursor advance, and equality of two published coordinates implies the
 same trace index. Wet publication records two distinct state fields
 (P and Q) before proving equality. Return after the deadline trims to
 min(P,W), with exact discard delta. Both ring occupancies and the
-unreturned lag are bounded for every reachable valid state.
+unreturned lag are bounded for every reachable valid state. A separate
+induction proves monotonicity of all four absolute cursors. The index
+uniqueness proof uses direct constructive addition cancellation rather
+than the upstream simp proof.
 
 Theorem names and every printed transitive axiom set are checked by
 formal/check.sh with warnings treated as errors. No claim of successful

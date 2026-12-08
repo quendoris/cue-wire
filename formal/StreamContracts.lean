@@ -296,8 +296,36 @@ theorem step_wet_available {s t : State} {e : Publication} {w : Nat}
     change some s.wetOut = some w at hw
     cases hw
     have heq := wet_ready_cursor s h hr
-    exact ⟨heq, heq.symm ▸ hr⟩
+    refine ⟨heq, ?_⟩
+    rw [heq]
+    exact hr
   | dry _ _ _ => contradiction
+
+-- Monotonicity of all four absolute cursors, independently of trace length.
+def advances (s t : State) : Prop :=
+  s.rawIn ≤ t.rawIn ∧ s.rawOut ≤ t.rawOut ∧
+  s.wetIn ≤ t.wetIn ∧ s.wetOut ≤ t.wetOut
+
+theorem advances_refl (s : State) : advances s s :=
+  ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _⟩
+
+theorem advances_trans (s t u : State)
+    (h : advances s t) (k : advances t u) : advances s u :=
+  ⟨Nat.le_trans h.1 k.1, Nat.le_trans h.2.1 k.2.1,
+    Nat.le_trans h.2.2.1 k.2.2.1, Nat.le_trans h.2.2.2 k.2.2.2⟩
+
+theorem step_advances {s t : State} {e : Option Publication}
+    (hstep : Step s e t) (h : Valid s) : advances s t := by
+  cases hstep with
+  | captured _ _ _ _ _ _ =>
+    exact ⟨Nat.le_add_right _ _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _⟩
+  | returned s _ n _ _ _ _ _ =>
+    exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_add_right _ _, return_end_mono s n h⟩
+  | wet _ _ =>
+    exact ⟨Nat.le_refl _, Nat.le_add_right _ _, Nat.le_refl _, Nat.le_add_right _ _⟩
+  | dry _ _ _ =>
+    exact ⟨Nat.le_refl _, Nat.le_add_right _ _, Nat.le_refl _, Nat.le_refl _⟩
+  | startup s => exact advances_refl s
 
 inductive Run : State → List Publication → State → Prop where
   | nil (s : State) : Run s [] s
@@ -312,6 +340,15 @@ theorem run_preserves {s t : State} {es : List Publication}
   | nil => exact h
   | silent hstep _ ih => exact ih (step_preserves hstep h)
   | emit hstep _ ih => exact ih (step_preserves hstep h)
+
+theorem run_advances {s t : State} {es : List Publication}
+    (run : Run s es t) (h : Valid s) : advances s t := by
+  induction run with
+  | nil => exact advances_refl _
+  | silent hstep _ ih =>
+    exact advances_trans _ _ _ (step_advances hstep h) (ih (step_preserves hstep h))
+  | emit hstep _ ih =>
+    exact advances_trans _ _ _ (step_advances hstep h) (ih (step_preserves hstep h))
 
 -- This is a property of the trace, not an invariant assumed on Run.
 def contiguous (start finish : Nat) : List Publication → Prop
@@ -376,11 +413,24 @@ theorem contiguous_at (es : List Publication) (start finish i : Nat)
         e.coordinate = (start + 1) + i := ih (start + 1) i h.2 he
         _ = start + i.succ := (increment_left _ _).symm
 
+-- Avoid the upstream add_left_cancel simp proof. Induction on the
+-- common right summand and constructor injectivity is sufficient.
+theorem add_right_cancel_exact (a b c : Nat) (h : b + a = c + a) :
+    b = c := by
+  induction a with
+  | zero => exact h
+  | succ a ih => exact ih (Nat.succ.inj h)
+
+theorem add_left_cancel_exact (a b c : Nat) (h : a + b = a + c) :
+    b = c :=
+  add_right_cancel_exact a b c
+    ((Nat.add_comm b a).trans (h.trans (Nat.add_comm a c)))
+
 theorem contiguous_no_duplicate (es : List Publication) (start finish i j : Nat)
     (e f : Publication) (h : contiguous start finish es)
     (he : eventAt es i = some e) (hf : eventAt es j = some f)
     (same : e.coordinate = f.coordinate) : i = j :=
-  Nat.add_left_cancel
+  add_left_cancel_exact start i j
     ((contiguous_at es start finish i e h he).symm.trans
       (same.trans (contiguous_at es start finish j f h hf)))
 
@@ -423,11 +473,17 @@ theorem run_from_empty {t : State} {es : List Publication}
 #print axioms step_raw_ready
 #print axioms step_aligned
 #print axioms step_wet_available
+#print axioms advances_refl
+#print axioms advances_trans
+#print axioms step_advances
 #print axioms run_preserves
+#print axioms run_advances
 #print axioms run_contiguous
 #print axioms run_aligned
 #print axioms contiguous_length
 #print axioms contiguous_at
+#print axioms add_right_cancel_exact
+#print axioms add_left_cancel_exact
 #print axioms contiguous_no_duplicate
 #print axioms run_count_exact
 #print axioms run_no_duplicate

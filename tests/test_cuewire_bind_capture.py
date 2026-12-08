@@ -11,25 +11,29 @@ import cuewire_dynamic_hotkeys as h
 import cuewire_console as protocol
 
 class CaptureTests(unittest.TestCase):
-    def test_selection_arms_and_last_key_disarms(self):
+    def test_selection_arms_and_enter_disarms(self):
         m=ui.LiveModel(managed=True)
         work=w.Workspace(m)
         with patch.object(e,"keypad_present",return_value=True):
             work.switch(2)
         ed=work.binding_editor
+        ed.activate=None  # isolate capture from actual engine registration and disk
         ed.select((Path("/music/a.wav"),Path("/music/b.wav")))
         self.assertTrue(ed.binding)
-        responses=["OK capture on","OK capture KP_4","OK capture KP_7","OK capture off"]
+        responses=["OK capture on","OK capture KP_4","OK capture KP_7","OK capture empty","OK capture off"]
         with patch.object(protocol,"request",side_effect=responses) as request:
             work.sync_capture()
             self.assertTrue(work.poll_capture(1.0))
             self.assertTrue(work.poll_capture(1.2))
+            self.assertTrue(ed.binding)
+            self.assertEqual(ed.groups,[])
+            work.handle("ENTER")
             self.assertIsNone(work.capture_selection)
             self.assertFalse(ed.selected)
             self.assertEqual(ed.groups[0]["gesture"],["KP_4","KP_7"])
             self.assertEqual(len(ed.groups[0]["tracks"]),2)
             self.assertEqual([c.args[0] for c in request.call_args_list],
-                ["capture on","capture-poll","capture-poll","capture off"])
+                ["capture on","capture-poll","capture-poll","capture-poll","capture off"])
 
     def test_leave_tab_clears_selection(self):
         m=ui.LiveModel(managed=True);work=w.Workspace(m)

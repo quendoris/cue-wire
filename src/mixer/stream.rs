@@ -377,3 +377,16 @@ mod tests {
         assert_eq!(s.status(),before);
     }
 }
+
+#[cfg(test)]
+mod wide_track_id_tests {
+    use super::*;
+    #[test]
+    fn wide_track_id_preserves_scheduler_identity(){
+        let mut s=Stream::new(Gains::default());
+        s.start(511,TrackGain::UNITY).unwrap();
+        assert_eq!(s.status().slot,Some(511));
+        assert!(matches!(s.start(512,TrackGain::UNITY),Err(Error::InvalidSlot)));
+        assert_eq!(s.status().slot,Some(511));
+    }
+}

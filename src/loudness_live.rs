@@ -45,20 +45,22 @@ fn parse_summary(s:&str)->Result<Measurement,String>{
     }
     Ok(Measurement{integrated_lufs,true_peak_dbtp})
 }
-fn timed(program:&str,seconds:&str)->Command{
-    let mut c=Command::new("timeout");
+fn timed(program:&str,seconds:&str,low_priority:bool)->Command{
+    let mut c=if low_priority{let mut c=Command::new("nice");c.args(["-n","10","timeout"]);c}else{Command::new("timeout")};
     c.args(["--signal=TERM","--kill-after=2s",seconds,program]);
     c.env("LC_ALL","C");
     c
 }
-fn analyze(path:&Path)->Result<Track,String>{
+fn analyze(path:&Path)->Result<Track,String>{analyze_with_priority(path,false)}
+pub(crate) fn analyze_live(path:&Path)->Result<Track,String>{analyze_with_priority(path,true)}
+fn analyze_with_priority(path:&Path,low_priority:bool)->Result<Track,String>{
     let mut file=wav_stream::open_regular(path).map_err(err)?;
     let stamp=FileStamp::of(&file).map_err(err)?;
     let fmt=wav_stream::inspect(&mut file).map_err(err)?;
     if fmt.frames*1000 < u64::from(fmt.rate)*400 {
         return Err("track shorter than the 400ms loudness gate".into());
     }
-    let hash=timed("sha256sum","60s").stdin(Stdio::from(file.try_clone().map_err(err)?))
+    let hash=timed("sha256sum","60s",low_priority).stdin(Stdio::from(file.try_clone().map_err(err)?))
         .output().map_err(err)?;
     if !hash.status.success(){return Err("SHA-256 failed or timed out".into());}
     let hash=String::from_utf8(hash.stdout).map_err(err)?;
@@ -71,7 +73,7 @@ fn analyze(path:&Path)->Result<Track,String>{
     let filter_index=args.iter().position(|a|*a=="-af").ok_or("missing playback filter")?;
     let filter=format!("{},aformat=sample_fmts=flt,ebur128=peak=true:framelog=verbose",
         args[filter_index+1]);
-    let mut c=timed("ffmpeg","120s");
+    let mut c=timed("ffmpeg","120s",low_priority);
     c.args(&args[..filter_index])
         .args(["-af",&filter,"-ac","2","-ar","48000","-c:a","pcm_f32le",
                "-nostats","-loglevel","info","-f","null","-"]);

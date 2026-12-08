@@ -45,6 +45,10 @@ run voice-m9 "$voice" -m unittest discover -s tests -p 'test_voice_m9[12]_*.py' 
 run rust-release cargo build --release --locked --offline
 run native-selftest-build cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tests/voice_m92_active_selftest.c -o "$out/active-selftest"
 run native-selftest "$out/active-selftest"
+run arithmetic-oracle-build cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tests/voice_m92_arithmetic_oracle.c -o "$out/arithmetic-oracle"
+run arithmetic-oracle "$out/arithmetic-oracle"
+run arithmetic-ubsan-build cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -DBRIDGE_RESERVE=0 tests/voice_m92_arithmetic_oracle.c -o "$out/arithmetic-ubsan"
+run arithmetic-ubsan "$out/arithmetic-ubsan"
 # pkg-config flags intentionally split.
 flags=($(pkg-config --cflags --libs libpipewire-0.3))
 run native-bridge-build cc -std=gnu11 -O2 -Wall -Wextra -DBRIDGE_RESERVE=0 tools/voice_m91_pw_deadline_bridge.c "${flags[@]}" -o "$out/native-bridge"

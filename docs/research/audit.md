@@ -68,3 +68,14 @@ First resolve red tests and formal obligations; record source/versions and
 audit hashes. Review dependencies, licenses, history/privacy, clean
 installation, lifecycle, screenshots. Then decide signed tag and
 distribution. Cover/site work postponed. No new public private data.
+
+
+## 6. Independent native arithmetic audit (executed 2026-12-08)
+
+[Evidence](native-arithmetic-evidence.md): actual active_render, all signed
+PCM16 differences × all 129 fade gains × two endpoint translations,
+33,816,318 wet cases; all 65,536 dry input values; 128 invalid missing-wet
+gains rejected. GCC 14.2.0 normal and UBSan passed. Four reconstructed
+headers were checked against the accepted Git blob IDs before compilation.
+Not a proof of all PCM pairs or ring histories; no PipeWire client run.
+The audit script now reruns both oracle builds.

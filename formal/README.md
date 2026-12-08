@@ -52,3 +52,10 @@ proves only the stated contracts.
 
 No epsilon-based equality claims; do not confuse exact sample identity
 with proof of voice quality.
+
+
+An independent exact finite C check now exists at
+[tests/voice_m92_arithmetic_oracle.c](../tests/voice_m92_arithmetic_oracle.c).
+See [executed evidence](../docs/research/native-arithmetic-evidence.md).
+This strengthens the model-to-implementation link for the tested arithmetic
+domain; it is still not a Lean kernel check or full C refinement.

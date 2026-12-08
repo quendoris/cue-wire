@@ -152,6 +152,22 @@ def parse_cues(items:list[str])->list[str]:
     return parsed
 
 
+def directory_cues(folder:str)->list[str]:
+    """Explicit session-only preparation, never truncate an oversized folder."""
+    p=Path(folder).expanduser()
+    if not p.is_absolute() or not p.is_dir() or p.is_symlink():
+        raise SessionError("Library needs an existing absolute non-symlink directory")
+    files=[]
+    with os.scandir(p) as entries:
+        for i,e in enumerate(entries,1):
+            if i>512:raise SessionError("Library directory exceeds 512 entries")
+            if e.name.lower().endswith(".wav") and e.is_file(follow_symlinks=False):
+                files.append(Path(e.path))
+                if len(files)>10:raise SessionError("Current live preparation limit is ten WAVs; no silent truncation")
+    files.sort(key=lambda x:(x.name.casefold(),x.name))
+    return parse_cues([f"{i}={p}" for i,p in enumerate(files)])
+
+
 def private_profile_cues()->list[str]:
     """Only a user-owned 0600 JSON file in ignored .audit is accepted."""
     if PROFILE.is_symlink():
@@ -435,6 +451,7 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--mic",help="explicit MIC node.name; omitted = WirePlumber default")
     ap.add_argument("--monitor",help="explicit SINK node.name; omitted = WirePlumber default")
     ap.add_argument("--cue",action="append",default=[],metavar="N=/absolute/file.wav")
+    ap.add_argument("--library-dir",help="explicit session-only WAV preparation, up to ten tracks")
     ap.add_argument("--latency-ms",type=int,default=25)
     ap.add_argument("--no-motion",action="store_true")
     ap.add_argument("--mono",action="store_true")
@@ -450,6 +467,8 @@ def main(argv:list[str]|None=None)->int:
                     help="allow explicit overwrite only together with --configure")
     a=ap.parse_args(argv)
     try:
+        if a.library_dir is not None and (a.cue or not a.pcm or not (a.run or a.inside_scope)):
+            raise SessionError("--library-dir requires managed PCM run and excludes --cue")
         if a.acoustic and (not a.pcm or not (a.run or a.inside_scope) or not a.acoustic_python or not a.acoustic_bridge):
             raise SessionError("--acoustic requires managed PCM run and explicit Python and bridge paths")
         if not a.acoustic and (a.acoustic_python or a.acoustic_bridge):
@@ -493,7 +512,7 @@ def main(argv:list[str]|None=None)->int:
                 import cuewire_dynamic_hotkeys as hotkeys
                 import cuewire_keymap
                 hotkeys.install(cuewire_keymap.read_profile(),a.hotkeys_token)
-            cues=parse_cues(a.cue) if a.cue else private_profile_cues()
+            cues=directory_cues(a.library_dir) if a.library_dir is not None else (parse_cues(a.cue) if a.cue else private_profile_cues())
             if not cues:
                 raise SessionError("No cues configured; use --configure --cue N=/absolute/audio.wav")
             mic,monitor=resolve_nodes(a.mic,a.monitor)
@@ -521,6 +540,7 @@ def main(argv:list[str]|None=None)->int:
         if a.mic:args.extend(["--mic",a.mic])
         if a.monitor:args.extend(["--monitor",a.monitor])
         for cue in a.cue:args.extend(["--cue",cue])
+        if a.library_dir is not None:args.extend(["--library-dir",a.library_dir])
         if a.no_motion:args.append("--no-motion")
         if a.mono:args.append("--mono")
         if a.workspace:args.append("--workspace")

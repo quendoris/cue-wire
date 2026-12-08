@@ -148,6 +148,52 @@ mod gesture_tests {
         assert!(!t.tap(4,at(1500)));
     }
 }
+#[derive(Default)]
+struct CaptureGate {
+    active:bool,
+    keys:std::collections::VecDeque<String>,
+    overflow:bool,
+}
+impl CaptureGate {
+    fn set(&mut self,active:bool){
+        self.active=active;self.keys.clear();self.overflow=false;
+    }
+    fn route(&mut self,chord:String)->bool{
+        if !self.active{return false;}
+        if self.keys.len()<2 && !self.overflow {self.keys.push_back(chord);}
+        else {self.keys.clear();self.overflow=true;}
+        true
+    }
+    fn poll(&mut self)->String{
+        if !self.active{return "ERROR capture inactive".into();}
+        if self.overflow{
+            self.overflow=false;
+            return "OK capture overflow".into();
+        }
+        self.keys.pop_front().map_or_else(||"OK capture empty".into(),|k|format!("OK capture {k}"))
+    }
+}
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    #[test]
+    fn gate_is_bounded_and_never_replays_keys(){
+        let mut g=CaptureGate::default();
+        assert!(!g.route("KP_4".into()));
+        g.set(true);
+        assert!(g.route("KP_4".into()));
+        assert!(g.route("KP_7".into()));
+        assert_eq!(g.poll(),"OK capture KP_4");
+        assert_eq!(g.poll(),"OK capture KP_7");
+        assert_eq!(g.poll(),"OK capture empty");
+        for _ in 0..10{assert!(g.route("KP_1".into()));}
+        assert_eq!(g.poll(),"OK capture overflow");
+        assert!(g.route("KP_2".into()));
+        g.set(false);
+        assert!(g.keys.is_empty());
+        assert!(!g.route("KP_3".into()));
+    }
+}
 struct Supervisor {
     config: Config,
     pid: u32,
@@ -156,6 +202,7 @@ struct Supervisor {
     cue_players: Vec<Child>,
     cue_active: Option<u8>,
     double_tap:DoubleTap,
+    capture:CaptureGate,
     pcm: Option<pcm_live::Pcm>,
 }
 
@@ -196,7 +243,7 @@ impl Supervisor {
         let bridge=spawn(&bridge_command(pid,config.latency_ms))
             .map_err(|e|format!("cannot launch pw-loopback bridge: {e}"))?;
         let mut owner=Self{
-            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),pcm:None
+            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),capture:CaptureGate::default(),pcm:None
         };
         owner.wait_for_graph(Duration::from_secs(4))?;
         if pcm {
@@ -290,6 +337,19 @@ impl Supervisor {
             self.double_tap.0=None;
         }
         match ctl{
+            Control::Capture(active)=>{
+                self.double_tap.0=None;
+                self.capture.set(active);
+                (format!("OK capture {}",if active{"on"}else{"off"}),false)
+            },
+            Control::CapturePoll=>(self.capture.poll(),false),
+            Control::Hotkey(n,double,chord)=>{
+                if self.capture.route(chord){("OK captured".into(),false)}
+                else if double{self.apply(Control::Tap(n))}
+                else{self.apply(Control::Toggle(n))}
+            },
+            Control::Tap(_) | Control::Toggle(_) | Control::Play(_) if self.capture.active=>
+                ("ERROR playback blocked during binding capture".into(),false),
             Control::Tap(n)=>{
                 if !self.config.cues.contains_key(&n){
                     return (format!("ERROR cue {n} is not configured"),false);
@@ -430,7 +490,7 @@ fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
     while !ended && !INTERRUPTED.load(Ordering::SeqCst){
         if let Err(e)=manager.poll(){runtime_error=Some(e);break;}
         for message in [rx.try_recv().ok(),in_rx.try_recv().ok()].into_iter().flatten(){
-            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Scope|Control::Normalization(_));
+            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Scope|Control::Normalization(_)|Control::Capture(_)|Control::CapturePoll|Control::Hotkey(..));
             let (response,quit)=manager.apply(message.command);
             if let Some(answer)=message.answer {let _=answer.send(response.clone());}
             if !quiet {println!("[cuewire] {response}");}
@@ -452,6 +512,9 @@ fn ctl(action:Control)->Result<(),String>{
         Control::Play(id)=>format!("play {id}"),
         Control::Toggle(id)=>format!("toggle {id}"),
         Control::Tap(id)=>format!("tap {id}"),
+        Control::Hotkey(id,double,chord)=>format!("hotkey {id} {} {chord}",if double{"double"}else{"single"}),
+        Control::Capture(active)=>format!("capture {}",if active{"on"}else{"off"}),
+        Control::CapturePoll=>"capture-poll".into(),
         Control::Stop=>"stop".into(),
         Control::Status=>"status".into(),
         Control::Quit=>"quit".into(),

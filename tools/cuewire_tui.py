@@ -894,6 +894,9 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
     last_key=time.monotonic()
     last_frame=0.0
     last_size=None
+    # Explicit, session-only publication capture. Never capture the desktop.
+    capture_dir=os.environ.get("CUEWIRE_CAPTURE_DIR")
+    capture_frame=None
     # Normal termination, Ctrl+C in the raw TTY, SIGTERM and SIGHUP
     # all restore the terminal. SIGKILL is inherently uncatchable.
     def end_from_signal(_signum,_frame):
@@ -934,11 +937,24 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                         canvas.mono_ansi() if mono else canvas.ansi()))
                     sys.stdout.flush()
                     last_frame=now
+                    if capture_dir and not mono:
+                        capture_frame=(canvas,work.tab if work is not None else None)
                 ready,_,_=select.select([sys.stdin.fileno()],[],[],.045)
                 if ready:
                     data=os.read(sys.stdin.fileno(),256)
                     if not data:break
                     for key in reader.feed(data):
+                        if key=="F12" and capture_dir and not mono:
+                            if capture_frame is not None:
+                                try:
+                                    from cuewire_capture import capture_canvas
+                                    frame,tab=capture_frame
+                                    saved=capture_canvas(frame,capture_dir,live=live,tab=tab)
+                                    state.add("PNG saved: "+saved.name)
+                                except (OSError,ValueError,RuntimeError,ImportError) as exc:
+                                    state.add("CAPTURE FAILED: "+str(exc)[:100])
+                            last_key=now
+                            continue
                         if work is None:
                             if not key.startswith("MOUSE:"):apply_key(state,key)
                         else:work.handle(key)

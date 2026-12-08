@@ -121,3 +121,14 @@ identifies frozen sources and evidence. This discharges the stated model
 obligations, not whole-program verification. The remaining local audit,
 physical checks, licenses and release integrity are separate. No new
 proofs or runtime changes in the closure commit.
+
+## Workstation scripted audit — operator result
+
+Operator screenshot 2026-12-08 shows all scripted checks returned zero,
+F02-final 18/18, and Audit exit=0; evidence directory
+.audit/research-m96e-EEuRThHQ. SHA-256 of supplied screenshot:
+6739c7ec5fd76e71e53a4846c5317e20d41bd41b227a79850df2123a170116e4.
+This establishes the scripted gate's success on the operator workstation,
+not inspection of every underlying log, compiler warning, signature,
+individual count or physical check. The local SHA256SUMS and exact
+commit.txt remain to be reviewed; no log or screenshot uploaded.

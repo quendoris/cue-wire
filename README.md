@@ -2,7 +2,7 @@
 
 **Your voice. Your sounds. One virtual microphone.**
 
-[Русский](README.ru.md) · [User guide](docs/user-guide.md) · [Research](docs/research/README.md)
+[Русский](README.ru.md) · [User guide](docs/user-guide.md) · [Research](docs/research/README.md) · [Engineering story](https://quendoris.github.io/cue-wire/)
 
 **Linux · Rust · C · Python · MIT**
 

@@ -210,7 +210,7 @@ class Workspace:
                     from cuewire_dynamic_hotkeys import require_inside
                     require_inside()
                     self.meters=meter.Meters(m.report.mic,m.report.virtual_source)
-                    m.add("METERS ON: exact physical + virtual source; no audio files")
+                    m.add("METERS ON: F input + virtual source; no audio files" if m.report.mic=="cuewire-m91-e-source" else "METERS ON: exact physical + virtual source; no audio files")
                 except (RuntimeError,OSError) as exc:
                     m.add("REFUSED METERS: "+display(exc)[:72])
             return True
@@ -451,7 +451,10 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
     canvas.write(left,area.y+1,"VIRTUAL MIC / ACTUAL OUTPUT  |  "+detail(output),
                  diag.OUTPUT_GOLD,True,maxlen=width)
     snapshot=work.scope_snapshot if work.meters is not None and now-work.scope_received<=meter.STALE_S else None
-    raw=("VOICE / SEND (mixer) | RAW " if snapshot else "VOICE / RAW INPUT | ")+detail(voice)
+    if work.live and work.model.report.mic=="cuewire-m91-e-source":
+        raw=("VOICE / SEND (mixer) | F " if snapshot else "VOICE / F INPUT | ")+detail(voice)
+    else:
+        raw=("VOICE / SEND (mixer) | RAW " if snapshot else "VOICE / RAW INPUT | ")+detail(voice)
     music="MUSIC / SEND (mixer)" if snapshot else "MUSIC / SEND (not isolated)  |  N/A"
     canvas.write(left,area.y+2,raw,(238,105,108),maxlen=width)
     if width>=len(raw)+len(music)+4:

@@ -186,6 +186,27 @@ class QuendorisCompactTUIChecks(unittest.TestCase):
         self.assertEqual(reader.flush_esc(),["ESC"])
         self.assertEqual(reader.feed(b"\x1b[C"),["RIGHT"])
 
+    def test_utf8_input_split_every_byte_and_safe_canvas(self):
+        reader=t.KeyReader()
+        value='binds -d "/data/Музыка/Песни"'
+        got=[]
+        for byte in value.encode("utf-8"):
+            got.extend(reader.feed(bytes((byte,))))
+        self.assertEqual(got,list(value))
+        m=t.Model(focus="command")
+        for key in got:t.apply_key(m,key)
+        self.assertEqual(m.command,value)
+        t.apply_key(m,"BACKSPACE")
+        self.assertEqual(m.command,value[:-1])
+        self.assertEqual(reader.feed(b"\xd0\x03"),["CTRL_C"])
+        self.assertEqual(reader.feed("Я".encode("utf-8")),["Я"])
+        self.assertEqual(reader.feed(b"\x1b[3~"),["DELETE"])
+        self.assertEqual(reader.feed(b"\xc2\x9b"),[])
+        canvas=t.Canvas(30,8,0)
+        canvas.write(2,2,"Музыка\x1b\u202e\u0301界")
+        self.assertEqual(canvas.plain().splitlines()[2][2:12],"Музыка????")
+        self.assertTrue(all(len(line)==30 for line in canvas.plain().splitlines()))
+
     def test_snapshot_renders_without_tty_pipewire_or_network(self):
         out=io.StringIO()
         with patch.object(t,"run_demo",side_effect=AssertionError("interactive")), \

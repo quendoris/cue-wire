@@ -226,6 +226,14 @@ impl Pcm {
             graph_args:names,check:None,check_started:now,last_check:now,
             last_input:now,last_send:now,last_local:now})
     }
+    pub fn can_prepare(&self)->bool{self.normalization.is_some()}
+    pub fn insert_prepared(&mut self,id:u16,track:loudness_live::Track)->Result<(),String>{
+        let library=self.normalization.as_mut().ok_or("live import requires normalized PCM")?;
+        if usize::from(id)>=cuewire::MAX_TRACKS || library.contains_key(&id){
+            return Err("prepared track ID occupied or out of range".into());
+        }
+        library.insert(id,track);Ok(())
+    }
     pub fn active(&self)->Option<u16>{self.stream.status().slot}
     pub fn play(&mut self,id:u16,path:&std::path::Path)->Result<(),String>{
         self.stop();

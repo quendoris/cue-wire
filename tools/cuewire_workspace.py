@@ -32,9 +32,8 @@ FOLDER_PROFILE=keymap.DIRECTORY/"cuewire-library-folder-v1.json"
 
 
 def display(value:object)->str:
-    """ASCII-safe, single-column terminal text; no control or wide glyphs."""
-    return str(value).encode("ascii","backslashreplace").decode("ascii").replace(
-        "\n","\\n").replace("\r","\\r").replace("\t","\\t").replace("\x1b","?")
+    """Safe single-column Unicode text; preserve narrow Cyrillic letters."""
+    return ui.terminal_text(str(value).replace("\n","\\n").replace("\r","\\r").replace("\t","\\t"))
 
 
 def scan_wavs(folder:str)->tuple[Path,...]:
@@ -613,7 +612,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.5c".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.5d".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2

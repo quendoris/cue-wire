@@ -106,6 +106,9 @@ class Workspace:
         self.binding_editor=None
         self.capture_selection=None
         self.free_chords=set()
+        self.prepare_current=None
+        self.prepare_queue=[]
+        self.prepare_poll_at=0.0
         self.capture_poll_at=0.0
         # Only the managed launcher knows the exact paths given to Rust.
         # Do not infer active filenames from an edited next-session profile.
@@ -145,6 +148,68 @@ class Workspace:
             owned,self.meters=self.meters,None
             owned.close()
 
+    def prepare_request(self,command):
+        try:return protocol.request(command,timeout_seconds=.5)
+        except protocol.ConsoleError as exc:
+            self.model.terminated=True
+            raise RuntimeError("Uncertain preparation state; closing session") from exc
+
+    def start_next_prepare(self):
+        if self.prepare_current is not None or not self.prepare_queue:return
+        track=self.prepare_queue[0]
+        n=next((i for i in range(512) if i not in self.running_cues),None)
+        if n is None:
+            self.prepare_queue.clear()
+            raise ValueError("Prepared track capacity reached (512)")
+        raw=str(track).encode("utf-8")
+        if len(raw)>4096:
+            self.prepare_queue.clear()
+            raise ValueError("Path exceeds 4096 UTF-8 bytes")
+        result=self.prepare_request(f"prepare-track {n} {raw.hex()}")
+        if result!=f"OK preparing {n}":
+            self.prepare_queue.clear()
+            if not result.startswith("ERROR "):self.model.terminated=True
+            raise ValueError("Preparation refused: "+display(result)[:100])
+        self.prepare_queue.pop(0)
+        self.prepare_current=(n,track)
+        self.prepare_poll_at=0.0
+
+    def request_preparation(self,paths):
+        if self.prepare_current is not None or self.prepare_queue:
+            raise ValueError("Track preparation running; Enter again when ready")
+        paths=sorted(set(paths),key=str)
+        if len(paths)+len(self.running_cues)>512:raise ValueError("Prepared track capacity reached (512)")
+        self.prepare_queue=[Path(p) for p in paths]
+        self.start_next_prepare()
+        raise ValueError(f"Preparing {len(paths)} WAVs; press Enter (or Load) when ready")
+
+    def poll_preparation(self,now):
+        if self.prepare_current is None or now<self.prepare_poll_at:return False
+        self.prepare_poll_at=now+.2
+        n,path=self.prepare_current
+        result=self.prepare_request("prepare-poll")
+        if result==f"OK preparing {n}":return False
+        self.prepare_current=None
+        e=self.binding_editor
+        if result==f"OK prepared {n}":
+            self.running_cues[n]=path
+            if self.prepare_queue:
+                try:self.start_next_prepare()
+                except (ValueError,RuntimeError) as exc:
+                    self.prepare_queue.clear()
+                    if e is not None:e.message=display(exc)[:120]
+                    return True
+                if e is not None:e.message="Preparing next WAV; remaining "+str(len(self.prepare_queue)+1)
+            elif e is not None:e.message="Prepared; Enter confirms (or Load saved bindings)"
+        elif result.startswith(f"ERROR prepare {n}:"):
+            self.prepare_queue.clear()
+            if e is not None:e.message=display(result)[:120]
+        else:
+            self.prepare_queue.clear()
+            self.model.terminated=True
+            raise RuntimeError("Unexpected preparation reply; closing session")
+        return True
+
     def activate_groups(self,groups,stop)->None:
         # This checkpoint uses only the already prepared exact cue paths.
         # Do not run FFmpeg or scan files on the audio processing thread.
@@ -164,10 +229,13 @@ class Workspace:
         if extra and (self.binding_editor is None or not self.binding_editor.free):
             raise ValueError("Chord not registered; enable free to assign extra chords")
         paths={str(p):n for n,p in self.running_cues.items()}
+        missing={p for g in groups for p in g["tracks"] if p not in paths}
+        if missing:
+            if self.binding_editor is None or not self.model.report.connected:
+                raise ValueError("Track not prepared")
+            self.request_preparation(missing)
         encoded=[]
         for g in groups:
-            if any(p not in paths for p in g["tracks"]):
-                raise ValueError("Track not prepared: add via Library, save library, restart")
             encoded.append(",".join(c.replace(" ","") for c in g["gesture"])+"="+
                            ",".join(str(paths[p]) for p in g["tracks"]))
         previous=set(self.free_chords)
@@ -196,6 +264,7 @@ class Workspace:
         e=self.binding_editor
         selection=(frozenset(e.selected),e.free,e.field,self.model.focus) if self.tab==2 and e is not None and e.binding and e.selected else None
         if selection==self.capture_selection:return
+        if self.prepare_current is not None:self.prepare_queue.clear()
         # A failed acknowledgement is fatal, never fall back to playback.
         mode="on" if selection is not None else "off"
         if protocol.request("capture "+mode,timeout_seconds=.5)!="OK capture "+mode:
@@ -224,7 +293,8 @@ class Workspace:
         return True
 
     def tick(self,now:float)->bool:
-        changed=self.poll_capture(now)
+        changed=self.poll_preparation(now)
+        changed=self.poll_capture(now) or changed
         if self.live and self.tab==4 and now-self.last_gain_refresh>=.5:
             self.last_gain_refresh=now
             previous=self.pcm_gains
@@ -232,7 +302,7 @@ class Workspace:
                 self.pcm_gains=pcm.read() if self.model.report.connected else None
             except (protocol.ConsoleError,OSError):
                 self.pcm_gains=None
-            changed=previous!=self.pcm_gains
+            changed=previous!=self.pcm_gains or changed
         if self.meters is None:
             return changed
         try:
@@ -261,6 +331,7 @@ class Workspace:
         next_tab=index%len(TABS)
         if self.tab==2 and next_tab!=2 and self.binding_editor is not None:
             self.binding_editor.action("clear")
+            self.prepare_queue.clear()
         self.tab=next_tab
         self.scroll=0
         if self.tab==2 and self.binding_editor is None:

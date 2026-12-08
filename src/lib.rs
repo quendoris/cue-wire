@@ -36,7 +36,7 @@ pub struct Config {
 pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), RunPcmNormalized(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u8), Toggle(u8), Tap(u8), Hotkey(u8,bool,String), Capture(bool), CapturePoll, Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u8>) }
+pub enum Control { Play(u8), Toggle(u8), Tap(u8), Hotkey(u8,bool,String), Capture(bool), CapturePoll, GroupMap(Vec<(Vec<String>,Vec<u8>)>), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u8>) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -48,6 +48,38 @@ impl CommandSpec {
 pub fn valid_node(node:&str)->bool {
     !node.is_empty() && node.len()<=160 &&
       node.chars().all(|c|c.is_ascii_alphanumeric()||"._-".contains(c))
+}
+
+// Compact, bounded map of registered chords to pre-analyzed legacy slots.
+// A single chord may not also prefix a two-chord gesture.
+pub fn parse_group_map(raw:&str)->Result<Vec<(Vec<String>,Vec<u8>)>,String>{
+    if raw=="-"{return Ok(Vec::new());}
+    if raw.len()>2048{return Err("group map too long".into());}
+    let mut out:Vec<(Vec<String>,Vec<u8>)>=Vec::new();
+    let mut used=[false;10];
+    for item in raw.split('|'){
+        let (gesture,slots)=item.split_once('=').ok_or("invalid group map")?;
+        let seq:Vec<String>=gesture.split(',').map(str::to_string).collect();
+        if !(1..=2).contains(&seq.len()) || seq.iter().any(|c|
+            c.is_empty() || c.len()>80 || !c.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'+')
+            || c=="KP_Decimal" || c=="SUPER+C"){
+            return Err("invalid group chord".into());
+        }
+        if out.iter().any(|(other,_)|seq.starts_with(other)||other.starts_with(&seq)){
+            return Err("ambiguous group gesture".into());
+        }
+        let mut ids=Vec::new();
+        for b in slots.bytes(){
+            if !b.is_ascii_digit(){return Err("invalid group slot".into());}
+            let n=b-b'0';
+            if used[n as usize]{return Err("duplicate group slot".into());}
+            used[n as usize]=true;ids.push(n);
+        }
+        if ids.is_empty(){return Err("empty group".into());}
+        out.push((seq,ids));
+        if out.len()>10{return Err("too many prepared groups".into());}
+    }
+    Ok(out)
 }
 
 pub fn parse_control(parts:&[String])->Result<Control,String> {
@@ -66,6 +98,7 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
             if value>10000 {return Err("gain needs basis points 0..10000".into());}
             Ok(Control::Gain(n.clone(),value))
         },
+        [s,v] if s=="group-map"=>Ok(Control::GroupMap(parse_group_map(v)?)),
         [s] if s=="capture-poll"=>Ok(Control::CapturePoll),
         [s,v] if s=="capture" && (v=="on" || v=="off")=>Ok(Control::Capture(v=="on")),
         [s,n,mode,chord] if s=="hotkey"=>{

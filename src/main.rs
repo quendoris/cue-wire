@@ -7,7 +7,7 @@ use cuewire::{
 };
 use std::env;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -194,6 +194,69 @@ mod capture_tests {
         assert!(!g.route("KP_3".into()));
     }
 }
+type GroupMap=Vec<(Vec<String>,Vec<u8>)>;
+#[derive(Default)]
+struct GroupRouter {
+    map:GroupMap,
+    pending:Option<(String,Instant)>,
+}
+enum GroupRoute { Legacy, Wait, Play(Vec<u8>) }
+impl GroupRouter {
+    fn replace(&mut self,map:GroupMap){self.map=map;self.pending=None;}
+    fn route(&mut self,chord:&str,now:Instant)->GroupRoute{
+        if let Some((first,at))=self.pending.take(){
+            if now.saturating_duration_since(at)<=Duration::from_millis(400){
+                if let Some((_,ids))=self.map.iter().find(|(s,_)|
+                    s.len()==2 && s[0]==first && s[1]==chord){
+                    return GroupRoute::Play(ids.clone());
+                }
+                // An incomplete sequence must not trigger legacy playback.
+                return GroupRoute::Wait;
+            }
+        }
+        if let Some((_,ids))=self.map.iter().find(|(s,_)|s.len()==1 && s[0]==chord){
+            return GroupRoute::Play(ids.clone());
+        }
+        if self.map.iter().any(|(s,_)|s[0]==chord){
+            self.pending=Some((chord.into(),now));
+            return GroupRoute::Wait;
+        }
+        GroupRoute::Legacy
+    }
+}
+fn choose_slot(ids:&[u8])->Result<u8,String>{
+    if ids.is_empty(){return Err("empty group".into());}
+    if ids.len()==1{return Ok(ids[0]);}
+    let mut random=fs::File::open("/dev/urandom").map_err(|e|e.to_string())?;
+    let n=ids.len() as u32;
+    let limit=256-(256%n);
+    loop {
+        let mut byte=[0u8;1];random.read_exact(&mut byte).map_err(|e|e.to_string())?;
+        let x=u32::from(byte[0]);
+        if x<limit{return Ok(ids[(x%n) as usize]);}
+    }
+}
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    #[test]
+    fn routes_single_pair_and_cancelled_prefix(){
+        let now=Instant::now();
+        let mut r=GroupRouter::default();
+        r.replace(cuewire::parse_group_map("KP_1=01|KP_4,KP_7=2").unwrap());
+        assert!(matches!(r.route("KP_1",now),GroupRoute::Play(v) if v==vec![0,1]));
+        assert!(matches!(r.route("KP_4",now),GroupRoute::Wait));
+        assert!(matches!(r.route("KP_7",now),GroupRoute::Play(v) if v==vec![2]));
+        assert!(matches!(r.route("KP_4",now),GroupRoute::Wait));
+        assert!(matches!(r.route("KP_2",now),GroupRoute::Wait));
+        assert!(matches!(r.route("KP_2",now),GroupRoute::Legacy));
+        assert!(matches!(r.route("KP_4",now),GroupRoute::Wait));
+        assert!(matches!(r.route("KP_7",now+Duration::from_millis(401)),GroupRoute::Legacy));
+        assert!(cuewire::parse_group_map("KP_4=1|KP_4,KP_7=2").is_err());
+        assert!(cuewire::parse_group_map("KP_4=1|KP_7=1").is_err());
+        for _ in 0..32{assert!([0,1].contains(&choose_slot(&[0,1]).unwrap()));}
+    }
+}
 struct Supervisor {
     config: Config,
     pid: u32,
@@ -203,6 +266,7 @@ struct Supervisor {
     cue_active: Option<u8>,
     double_tap:DoubleTap,
     capture:CaptureGate,
+    groups:GroupRouter,
     pcm: Option<pcm_live::Pcm>,
 }
 
@@ -243,7 +307,7 @@ impl Supervisor {
         let bridge=spawn(&bridge_command(pid,config.latency_ms))
             .map_err(|e|format!("cannot launch pw-loopback bridge: {e}"))?;
         let mut owner=Self{
-            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),capture:CaptureGate::default(),pcm:None
+            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),capture:CaptureGate::default(),groups:GroupRouter::default(),pcm:None
         };
         owner.wait_for_graph(Duration::from_secs(4))?;
         if pcm {
@@ -335,18 +399,39 @@ impl Supervisor {
     fn apply(&mut self,ctl:Control)->(String,bool){
         if matches!(&ctl,Control::Play(_)|Control::Toggle(_)|Control::Stop|Control::Quit){
             self.double_tap.0=None;
+            self.groups.pending=None;
         }
         match ctl{
+            Control::GroupMap(map)=>{
+                if self.pcm.is_none() || map.iter().flat_map(|(_,ids)|ids).any(|id|!self.config.cues.contains_key(id)){
+                    return ("ERROR groups require prepared PCM slots".into(),false);
+                }
+                self.groups.replace(map);self.double_tap.0=None;
+                ("OK groups applied".into(),false)
+            },
             Control::Capture(active)=>{
+                self.groups.pending=None;
                 self.double_tap.0=None;
                 self.capture.set(active);
                 (format!("OK capture {}",if active{"on"}else{"off"}),false)
             },
             Control::CapturePoll=>(self.capture.poll(),false),
             Control::Hotkey(n,double,chord)=>{
-                if self.capture.route(chord){("OK captured".into(),false)}
-                else if double{self.apply(Control::Tap(n))}
-                else{self.apply(Control::Toggle(n))}
+                if self.capture.route(chord.clone()){return ("OK captured".into(),false);}
+                match self.groups.route(&chord,Instant::now()){
+                    GroupRoute::Wait=>("OK awaiting group sequence".into(),false),
+                    GroupRoute::Play(ids)=>{
+                        if self.active_cue().is_some_and(|id|ids.contains(&id)){
+                            self.stop_cue();("OK group stopped".into(),false)
+                        }else{
+                            match choose_slot(&ids).and_then(|id|self.play(id)){
+                                Ok(s)=>(format!("OK {s}"),false),
+                                Err(e)=>(format!("ERROR {e}"),false)
+                            }
+                        }
+                    },
+                    GroupRoute::Legacy=>if double{self.apply(Control::Tap(n))}else{self.apply(Control::Toggle(n))}
+                }
             },
             Control::Tap(_) | Control::Toggle(_) | Control::Play(_) if self.capture.active=>
                 ("ERROR playback blocked during binding capture".into(),false),
@@ -418,8 +503,8 @@ fn serve_socket(listener:UnixListener,tx:mpsc::Sender<Event>,running:Arc<AtomicB
                 let _=stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let _=stream.set_write_timeout(Some(Duration::from_millis(500)));
                 let mut line=String::new();
-                let read=BufReader::new(&mut stream).read_line(&mut line);
-                if read.is_ok() && line.len()<128 {
+                let read=BufReader::new((&mut stream).take(4096)).read_line(&mut line);
+                if read.is_ok() && line.len()<4096 && line.ends_with('\n') {
                     let words:Vec<String>=line.split_whitespace().map(str::to_string).collect();
                     match parse_control(&words){
                         Ok(command)=>{
@@ -515,6 +600,7 @@ fn ctl(action:Control)->Result<(),String>{
         Control::Hotkey(id,double,chord)=>format!("hotkey {id} {} {chord}",if double{"double"}else{"single"}),
         Control::Capture(active)=>format!("capture {}",if active{"on"}else{"off"}),
         Control::CapturePoll=>"capture-poll".into(),
+        Control::GroupMap(map)=>format!("group-map {}",if map.is_empty(){"-".into()}else{map.iter().map(|(s,ids)|format!("{}={}",s.join(","),ids.iter().map(|id|id.to_string()).collect::<Vec<_>>().join(""))).collect::<Vec<_>>().join("|")}),
         Control::Stop=>"stop".into(),
         Control::Status=>"status".into(),
         Control::Quit=>"quit".into(),

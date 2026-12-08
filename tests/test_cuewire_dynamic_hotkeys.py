@@ -184,6 +184,33 @@ class DynamicHotkeysTests(unittest.TestCase):
                 h.dispatch(INVOCATION,"cue:4")
             request.assert_not_called()
 
+    def test_free_add_and_release_are_owned_and_conflict_checked(self):
+        base=rows()
+        extra=[{"key":h.split(chord)[0],"modmask":h.split(chord)[1],
+                "dispatcher":"__lua","arg":"99","description":h.description(TOKEN,suffix)}
+               for _,chord,suffix in h.free_registrations({"F8"})]
+        with patch.object(h,"require_inside"),patch.object(h,"require_lua"),patch.object(h,"invocation",return_value=INVOCATION),patch.object(h,"bindings",return_value=base+extra),patch.object(h,"lua_eval") as lua:
+            self.assertEqual(h.extend_free(k.defaults(),TOKEN,set(),{"F8"},base),{"F8"})
+            self.assertIn("owner.free_handles",lua.call_args.args[0])
+            self.assertIn("free:F8",lua.call_args.args[0])
+            self.assertNotIn("catch_all",lua.call_args.args[0])
+        with patch.object(h,"require_inside"),patch.object(h,"invocation",return_value=INVOCATION),patch.object(h,"bindings",side_effect=[base+extra,base]),patch.object(h,"lua_eval") as lua:
+            self.assertEqual(h.trim_free(k.defaults(),TOKEN,{"F8"},set()),set())
+            self.assertIn("h:unbind()",lua.call_args.args[0])
+            self.assertNotIn("hl.unbind",lua.call_args.args[0])
+        with patch.object(h,"require_inside"),patch.object(h,"require_lua"),patch.object(h,"invocation",return_value=INVOCATION),patch.object(h,"lua_eval") as lua:
+            with self.assertRaisesRegex(h.HotkeyError,"conflicts"):
+                h.extend_free(k.defaults(),TOKEN,set(),{"F8"},base+[{"key":"F8","modmask":0}])
+            lua.assert_not_called()
+        for invalid in ("CTRL + C","CTRL + D","SUPER + C"):
+            with self.assertRaises((h.HotkeyError,k.KeymapError)):
+                h.free_registrations([invalid])
+
+    def test_uncertain_free_registration_is_fatal(self):
+        with patch.object(h,"require_inside"),patch.object(h,"require_lua"),patch.object(h,"invocation",return_value=INVOCATION),patch.object(h,"bindings",return_value=rows()),patch.object(h,"lua_eval"):
+            with self.assertRaises(h.FreeMutationError):
+                h.extend_free(k.defaults(),TOKEN,set(),{"F8"},rows())
+
     def test_panic_targets_existing_marked_scope_script(self):
         with patch.object(h,"invocation",return_value=INVOCATION), \
              patch.object(h,"call",return_value="ok") as call:
@@ -217,6 +244,7 @@ class DynamicHotkeysTests(unittest.TestCase):
              patch.object(k,"read_profile",return_value=k.defaults()), \
              patch.object(h,"bindings",return_value=[]), \
              patch.object(session,"TTYGuardian"), \
+             patch.object(session,"scope_active",return_value=False), \
              patch.object(session.subprocess,"run",
                           return_value=subprocess.CompletedProcess([],137)) as run, \
              patch.object(h,"release") as release, \
@@ -235,6 +263,7 @@ class DynamicHotkeysTests(unittest.TestCase):
              patch.object(k,"read_profile",return_value=k.defaults()), \
              patch.object(h,"bindings",return_value=[]), \
              patch.object(session,"TTYGuardian"), \
+             patch.object(session,"scope_active",return_value=False), \
              patch.object(session.subprocess,"run",
                           return_value=subprocess.CompletedProcess([],0)), \
              patch.object(h,"release",side_effect=h.HotkeyError("compositor unavailable")), \

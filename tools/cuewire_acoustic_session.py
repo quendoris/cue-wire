@@ -1,0 +1,100 @@
+"""Explicit, scoped acoustic preprocessor for the existing PCM mixer."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+SOURCE="cuewire-m91-e-source"
+CAPTURE="cuewire-m91-e-capture"
+
+
+def props(row):
+    return row.get("info",{}).get("props",{})
+
+
+def graph():
+    p=subprocess.run(["pw-dump"],stdin=subprocess.DEVNULL,capture_output=True,
+                     timeout=3,check=True)
+    if len(p.stdout)>8*1024*1024:raise RuntimeError("Acoustic graph too large")
+    return json.loads(p.stdout)
+
+
+def own_nodes(rows,physical,owned_pids):
+    """Require both F nodes from a client belonging to the native child,
+    and the exact physical capture edge. Client names are not identities."""
+    nodes=[r for r in rows if r.get("type")=="PipeWire:Interface:Node"]
+    clients={r["id"]:props(r) for r in rows if r.get("type")=="PipeWire:Interface:Client"}
+    def one(name,media):
+        hits=[r for r in nodes if props(r).get("node.name")==name]
+        if len(hits)!=1 or props(hits[0]).get("media.class")!=media:return None
+        return hits[0]
+    src=one(SOURCE,"Audio/Source");cap=one(CAPTURE,"Stream/Input/Audio")
+    mic=one(physical,"Audio/Source")
+    if src is None or cap is None or mic is None:return False
+    try:
+        c=int(props(src)["client.id"])
+        if c!=int(props(cap)["client.id"]):return False
+        if int(clients[c]["pipewire.sec.pid"]) not in owned_pids:return False
+        if props(src).get("node.virtual") not in (True,1,"true"):return False
+        incoming={r["info"]["output-node-id"] for r in rows
+                  if r.get("type")=="PipeWire:Interface:Link"
+                  and r["info"]["input-node-id"]==cap["id"]}
+        return incoming=={mic["id"]}
+    except (KeyError,ValueError,TypeError):return False
+
+
+def native_children(pid,binary):
+    try:
+        pids=Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    except FileNotFoundError:return set()
+    found=set()
+    for p in pids:
+        try:
+            if os.path.samefile(f"/proc/{p}/exe",binary):found.add(int(p))
+        except (FileNotFoundError,ProcessLookupError):pass
+    return found
+
+
+@contextmanager
+def launch(mic,python,bridge):
+    from cuewire_session import scope_active,scope_marked
+    if not scope_active() or not scope_marked():
+        raise RuntimeError("Acoustic preprocessing requires owned CueWire scope")
+    python=Path(python).expanduser()
+    bridge=Path(bridge).resolve(strict=True)
+    if not python.is_absolute() or not python.is_file() or not os.access(python,os.X_OK):
+        raise ValueError("Explicit executable acoustic Python path required")
+    if not bridge.is_file() or not os.access(bridge,os.X_OK):
+        raise ValueError("Explicit executable acoustic bridge required")
+    if not mic.startswith("alsa_input."):
+        raise ValueError("Acoustic mode requires a physical ALSA source")
+    if any(props(r).get("node.name") in (SOURCE,CAPTURE) for r in graph()):
+        raise RuntimeError("Existing F nodes; refusing takeover")
+    fd=os.memfd_create("cuewire-acoustic-diagnostics",0)
+    child=None
+    try:
+        script=Path(__file__).resolve().with_name("voice_m91_terminal.py")
+        child=subprocess.Popen([str(python),str(script),"--mic",mic,
+                                "--bridge",str(bridge),"--acoustic"],
+                               stdin=subprocess.DEVNULL,stdout=fd,stderr=fd)
+        end=time.monotonic()+10
+        while time.monotonic()<end:
+            if child.poll() is not None:raise RuntimeError("F exited during startup")
+            pids=native_children(child.pid,bridge)
+            if pids and own_nodes(graph(),mic,pids):break
+            time.sleep(.1)
+        else:raise RuntimeError("F graph did not acquire exact physical input")
+        yield child
+    finally:
+        if child is not None:
+            if child.poll() is None:
+                child.terminate()
+                try:child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    child.kill();child.wait(timeout=2)
+            os.lseek(fd,0,os.SEEK_SET)
+            # Aggregate diagnostics only, no PCM or input event logs.
+            print(os.read(fd,16384).decode("utf-8","replace"),flush=True)
+        os.close(fd)

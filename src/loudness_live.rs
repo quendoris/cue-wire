@@ -1,5 +1,5 @@
-//! Explicit pre-session integrated loudness and true-peak analysis.
-//! No changes to original audio, no persistent cache, no live scan.
+//! Explicit pre-session and requested live track loudness/true-peak analysis.
+//! No changes to original audio, no persistent cache, no automatic scan.
 use cuewire::{Config,mixer::{normalization::{self,Measurement,Plan},
     wav_stream::{self,FileStamp}}};
 use std::{collections::BTreeMap,io::{Seek,SeekFrom},process::{Command,Stdio},

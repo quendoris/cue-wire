@@ -313,14 +313,17 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
     try:
         if normalize:
             print("[cuewire] Measuring assigned tracks before audio startup; Super+C cancels",flush=True)
+        # Per-file analyzer bounds are 60s SHA + 120s FFmpeg + teardown.
+        # Large explicit libraries retain a finite total startup deadline.
+        prepare_timeout=max(1900.0,185.0*len(cues)+30.0)
         child=subprocess.Popen(
             command_line,stdin=subprocess.DEVNULL,
             stdout=logfd,stderr=logfd)
         try:
             if acoustic_child is not None:
-                wait_live(child,mic,monitor,timeout=1900.0 if normalize else 7.0,acoustic_child=acoustic_child)
+                wait_live(child,mic,monitor,timeout=prepare_timeout if normalize else 7.0,acoustic_child=acoustic_child)
             elif normalize:
-                wait_live(child,mic,monitor,timeout=1900.0)
+                wait_live(child,mic,monitor,timeout=prepare_timeout)
             else:
                 wait_live(child,mic,monitor)
         except SessionError:

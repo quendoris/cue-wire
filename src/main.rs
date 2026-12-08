@@ -265,6 +265,11 @@ mod group_tests {
         assert!(matches!(r.route("KP_1",now),GroupRoute::Unassigned));
     }
 }
+struct PrepareJob {
+    id:u16,
+    path:PathBuf,
+    worker:thread::JoinHandle<Result<loudness_live::Track,String>>,
+}
 struct Supervisor {
     config: Config,
     pid: u32,
@@ -275,6 +280,8 @@ struct Supervisor {
     double_tap:DoubleTap,
     capture:CaptureGate,
     groups:GroupRouter,
+    preparing:Option<PrepareJob>,
+    prepare_result:Option<(u16,Result<(),String>)>,
     pcm: Option<pcm_live::Pcm>,
 }
 
@@ -315,7 +322,7 @@ impl Supervisor {
         let bridge=spawn(&bridge_command(pid,config.latency_ms))
             .map_err(|e|format!("cannot launch pw-loopback bridge: {e}"))?;
         let mut owner=Self{
-            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),capture:CaptureGate::default(),groups:GroupRouter{exclusive:pcm,..GroupRouter::default()},pcm:None
+            config,pid,bridge,voice:None,cue_players:Vec::new(),cue_active:None,double_tap:DoubleTap::default(),capture:CaptureGate::default(),groups:GroupRouter{exclusive:pcm,..GroupRouter::default()},preparing:None,prepare_result:None,pcm:None
         };
         owner.wait_for_graph(Duration::from_secs(4))?;
         if pcm {
@@ -384,7 +391,49 @@ impl Supervisor {
     fn active_cue(&self)->Option<u16>{
         match self.pcm.as_ref(){Some(p)=>p.active(),None=>self.cue_active}
     }
+    fn begin_prepare(&mut self,id:u16,path:PathBuf)->Result<String,String>{
+        if !self.pcm.as_ref().is_some_and(|p|p.can_prepare()){
+            return Err("live import requires normalized PCM".into());
+        }
+        if self.preparing.is_some(){return Err("another track is being prepared".into());}
+        if usize::from(id)>=cuewire::MAX_TRACKS || self.config.cues.contains_key(&id) ||
+            self.config.cues.values().any(|p|p==&path){
+            return Err("prepared track ID or path already used, or capacity exceeded".into());
+        }
+        let source=path.clone();
+        // Only this explicitly requested task is concurrent; the audio
+        // thread never runs FFmpeg or joins a running analysis.
+        let worker=thread::Builder::new().name("cuewire-track-prepare".into())
+            .spawn(move||loudness_live::analyze_live(&source)).map_err(|e|e.to_string())?;
+        self.preparing=Some(PrepareJob{id,path,worker});
+        self.prepare_result=None;
+        Ok(format!("OK preparing {id}"))
+    }
+
+    fn finish_prepare(&mut self){
+        if !self.preparing.as_ref().is_some_and(|j|j.worker.is_finished()){return;}
+        let PrepareJob{id,path,worker}=self.preparing.take().unwrap();
+        let result=worker.join().map_err(|_|"track analysis panicked".to_string())
+            .and_then(|r|r).and_then(|track|{
+                if self.config.cues.contains_key(&id){return Err("track ID became occupied".into());}
+                self.pcm.as_mut().ok_or("PCM stopped")?.insert_prepared(id,track)?;
+                self.config.cues.insert(id,path);Ok(())
+            });
+        self.prepare_result=Some((id,result));
+    }
+
+    fn prepare_status(&self)->String{
+        if let Some(j)=self.preparing.as_ref(){return format!("OK preparing {}",j.id);}
+        match self.prepare_result.as_ref(){
+            None=>"OK prepare idle".into(),
+            Some((id,Ok(())))=>format!("OK prepared {id}"),
+            Some((id,Err(e)))=>format!("ERROR prepare {id}: {}",e.chars()
+                .map(|c|if c.is_ascii_graphic() || c==' '{c}else{' '}).take(180).collect::<String>())
+        }
+    }
+
     fn poll(&mut self)->Result<(), String>{
+        self.finish_prepare();
         if let Some(status)=self.bridge.try_wait().map_err(|e|e.to_string())? {
             return Err(format!("virtual microphone node exited: {status}"));
         }
@@ -410,6 +459,8 @@ impl Supervisor {
             self.groups.pending=None;
         }
         match ctl{
+            Control::PrepareTrack(id,path)=>(self.begin_prepare(id,path).unwrap_or_else(|e|format!("ERROR {e}")),false),
+            Control::PreparePoll=>(self.prepare_status(),false),
             Control::GroupMap(map)=>{
                 if self.pcm.is_none() || map.iter().flat_map(|(_,ids)|ids).any(|id|!self.config.cues.contains_key(id)){
                     return ("ERROR groups require prepared PCM slots".into(),false);
@@ -514,7 +565,7 @@ fn serve_socket(listener:UnixListener,tx:mpsc::Sender<Event>,running:Arc<AtomicB
                 let _=stream.set_write_timeout(Some(Duration::from_millis(500)));
                 let mut line=String::new();
                 let read=BufReader::new((&mut stream).take((cuewire::MAX_GROUP_MAP+12) as u64)).read_line(&mut line);
-                if read.is_ok() && line.len()<=cuewire::MAX_GROUP_MAP+11 && line.ends_with('\n') && (line.len()<128 || line.starts_with("group-map ")) {
+                if read.is_ok() && line.len()<=cuewire::MAX_GROUP_MAP+11 && line.ends_with('\n') && (line.len()<128 || line.starts_with("group-map ") || line.starts_with("prepare-track ")) {
                     let words:Vec<String>=line.split_whitespace().map(str::to_string).collect();
                     match parse_control(&words){
                         Ok(command)=>{
@@ -585,7 +636,7 @@ fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
     while !ended && !INTERRUPTED.load(Ordering::SeqCst){
         if let Err(e)=manager.poll(){runtime_error=Some(e);break;}
         for message in [rx.try_recv().ok(),in_rx.try_recv().ok()].into_iter().flatten(){
-            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Scope|Control::Normalization(_)|Control::Capture(_)|Control::CapturePoll|Control::Hotkey(..));
+            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Scope|Control::Normalization(_)|Control::Capture(_)|Control::CapturePoll|Control::PreparePoll|Control::PrepareTrack(..)|Control::Hotkey(..));
             let (response,quit)=manager.apply(message.command);
             if let Some(answer)=message.answer {let _=answer.send(response.clone());}
             if !quiet {println!("[cuewire] {response}");}
@@ -610,6 +661,8 @@ fn ctl(action:Control)->Result<(),String>{
         Control::Hotkey(id,double,chord)=>format!("hotkey {id} {} {chord}",if double{"double"}else{"single"}),
         Control::Capture(active)=>format!("capture {}",if active{"on"}else{"off"}),
         Control::CapturePoll=>"capture-poll".into(),
+        Control::PreparePoll=>"prepare-poll".into(),
+        Control::PrepareTrack(id,path)=>format!("prepare-track {id} {}",path.to_str().ok_or("path must be UTF-8")?.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>()),
         Control::GroupMap(map)=>format!("group-map {}",if map.is_empty(){"-".into()}else{map.iter().map(|(s,ids)|format!("{}={}",s.join(","),ids.iter().map(|id|id.to_string()).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join("|")}),
         Control::Stop=>"stop".into(),
         Control::Status=>"status".into(),

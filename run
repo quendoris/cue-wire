@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Explicit offline foreground source launcher for Arch/Hyprland.
+set -euo pipefail
+cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")"
+export PYTHONDONTWRITEBYTECODE=1
+# Default wheelhouse is an optional separately prepared release input.
+# No download or implicit installation into the host.
+args=()
+if [[ -d "$PWD/release/wheels" ]]; then args+=(--wheelhouse "$PWD/release/wheels"); fi
+exec python3 tools/cuewire_session.py --run --workspace --hotkeys --pcm --normalize --acoustic --bootstrap "${args[@]}" "$@"

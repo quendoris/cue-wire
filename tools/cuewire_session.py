@@ -474,6 +474,7 @@ def run_with_hotkeys(args:list[str])->int:
 
 
 def main(argv:list[str]|None=None)->int:
+    global BIN
     ap=argparse.ArgumentParser(description=__doc__)
     modes=ap.add_mutually_exclusive_group(required=True)
     modes.add_argument("--configure",action="store_true",help="explicitly save local 0600 cue profile under ignored .audit")
@@ -495,13 +496,24 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--acoustic",action="store_true",help="explicit F preprocessing inside the managed PCM session")
     ap.add_argument("--acoustic-python",help="absolute path to tested voice-lab Python")
     ap.add_argument("--acoustic-bridge",help="path to tested native v3 bridge")
+    ap.add_argument("--bootstrap",action="store_true",help="explicit offline source preparation inside owned scope")
+    ap.add_argument("--wheelhouse",help="absolute path to reviewed local wheelhouse; no network")
+    ap.add_argument("--runtime-dir",help=argparse.SUPPRESS)
     ap.add_argument("--replace-profile",action="store_true",
                     help="allow explicit overwrite only together with --configure")
     a=ap.parse_args(argv)
     try:
         if a.library_dir is not None and (a.cue or not a.pcm or not (a.run or a.inside_scope)):
             raise SessionError("--library-dir requires managed PCM run and excludes --cue")
-        if a.acoustic and (not a.pcm or not (a.run or a.inside_scope) or not a.acoustic_python or not a.acoustic_bridge):
+        if a.bootstrap and (not a.acoustic or not a.pcm or not (a.run or a.inside_scope) or not a.workspace or not (a.hotkeys or a.hotkeys_token) or a.acoustic_bridge):
+            raise SessionError("--bootstrap requires managed acoustic PCM and builds its own bridge")
+        if a.wheelhouse and not a.bootstrap:
+            raise SessionError("--wheelhouse requires --bootstrap")
+        if a.runtime_dir and not (a.inside_scope and a.bootstrap and a.hotkeys_token):
+            raise SessionError("Internal runtime directory requires scoped bootstrap")
+        if a.inside_scope and a.bootstrap and not a.runtime_dir:
+            raise SessionError("Scoped bootstrap needs guardian runtime directory")
+        if a.acoustic and (not a.pcm or not (a.run or a.inside_scope) or (not a.bootstrap and (not a.acoustic_python or not a.acoustic_bridge))):
             raise SessionError("--acoustic requires managed PCM run and explicit Python and bridge paths")
         if not a.acoustic and (a.acoustic_python or a.acoustic_bridge):
             raise SessionError("Acoustic paths require --acoustic")
@@ -533,7 +545,7 @@ def main(argv:list[str]|None=None)->int:
             if not cues:
                 print("  setup:  --configure --cue N=/absolute/audio.wav")
             return 0
-        if not BIN.is_file() or not os.access(BIN,os.X_OK):
+        if not a.bootstrap and (not BIN.is_file() or not os.access(BIN,os.X_OK)):
             raise SessionError("Missing compiled target/release/cuewire")
         if a.inside_scope:
             # All potentially lengthy auto-detection and file validation
@@ -544,6 +556,9 @@ def main(argv:list[str]|None=None)->int:
                 import cuewire_dynamic_hotkeys as hotkeys
                 import cuewire_keymap
                 hotkeys.install(cuewire_keymap.read_profile(),a.hotkeys_token)
+            if a.bootstrap:
+                import cuewire_bootstrap as bootstrap
+                BIN, a.acoustic_python, a.acoustic_bridge = bootstrap.prepare(ROOT, Path(a.runtime_dir), a.acoustic_python, a.wheelhouse)
             folder=a.library_dir
             if a.pcm and folder is None and not a.cue:
                 from cuewire_workspace import read_folder
@@ -584,11 +599,18 @@ def main(argv:list[str]|None=None)->int:
         if a.pcm:args.append("--pcm")
         if a.normalize:args.append("--normalize")
         if a.acoustic:
-            args.extend(["--acoustic","--acoustic-python",a.acoustic_python,
-                         "--acoustic-bridge",str(Path(a.acoustic_bridge).resolve())])
+            args.append("--acoustic")
+            if a.acoustic_python:args.extend(["--acoustic-python",a.acoustic_python])
+            if a.acoustic_bridge:args.extend(["--acoustic-bridge",str(Path(a.acoustic_bridge).resolve())])
+        if a.bootstrap:
+            args.append("--bootstrap")
+            if a.wheelhouse:args.extend(["--wheelhouse",str(Path(a.wheelhouse).resolve())])
         # Entire engine + TUI belong to the same emergency cgroup.
         # The invoker stays outside and does not modify other processes.
         if a.hotkeys:
+            if a.bootstrap:
+                import cuewire_bootstrap as bootstrap
+                return bootstrap.guarded(ROOT,args,run_with_hotkeys,command,SCOPE)
             return run_with_hotkeys(args)
         try:
             with TTYGuardian():

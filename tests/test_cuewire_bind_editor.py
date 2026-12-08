@@ -148,6 +148,62 @@ class EditorTests(unittest.TestCase):
         with patch.object(e.subprocess,"Popen",side_effect=FileNotFoundError):
             self.assertIsNone(e.read_clipboard_directory())
 
+    def test_mouse_controls_remain_usable_during_search_and_directory_edit(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);sub=root/"Музыка";sub.mkdir()
+            for name in ("Альфа.wav","Бета.wav"):(root/name).touch()
+            (sub/"Other.wav").touch()
+            ed=e.Editor(str(root))
+            def click(kind,value):
+                e.paint(ed,ui.Canvas(100,25,0))
+                rect,_,_=next(t for t in ed.targets if t[1:]==(kind,value))
+                ed.handle(f"MOUSE:0:{rect.x}:{rect.y}")
+            click("action","search")
+            for ch in "бЕТ":ed.handle(ch)
+            self.assertEqual([v[0][0].name for v in ed.items()],["Бета.wav"])
+            ed.handle("ESC")
+            self.assertEqual(len(ed.items()),2)
+            click("action","search")
+            for ch in "аль":ed.handle(ch)
+            click("action","sort")
+            self.assertEqual(ed.sort,1)
+            self.assertEqual(ed.search,"аль")
+            self.assertIsNone(ed.field)
+            ed.action("directory");ed.handle("CTRL_U")
+            click("dir",sub)
+            self.assertEqual(ed.folder,sub)
+            self.assertEqual(ed.search,"")
+            self.assertIsNone(ed.field)
+            self.assertEqual([v[0][0].name for v in ed.items()],["Other.wav"])
+            click("dir",root)
+            self.assertEqual(ed.folder,root)
+            ed.action("directory");ed.handle("CTRL_U")
+            for ch in "relative":ed.handle(ch)
+            ed.handle("ENTER")
+            self.assertEqual(ed.field,"directory")
+            self.assertEqual(ed.text,"relative")
+            self.assertEqual(ed.folder,root)
+            click("action","layout")
+            self.assertEqual(ed.layout,1)
+            self.assertIsNone(ed.field)
+
+    def test_workspace_mouse_can_leave_command_dock_without_execution(self):
+        model=ui.Model(motion=False);work=w.Workspace(model);work.switch(2)
+        work.handle("ENTER")
+        self.assertEqual(model.focus,"command")
+        model.command="play 4"
+        w.paint(work,130,42)
+        rect,_,_=next(t for t in work.binding_editor.targets if t[1:]==("action","sort"))
+        with patch.object(model,"execute",side_effect=AssertionError("command executed")):
+            work.handle(f"MOUSE:0:{rect.x}:{rect.y}")
+        self.assertEqual(model.focus,"window")
+        self.assertEqual(model.command,"")
+        self.assertEqual(work.binding_editor.sort,1)
+        model.focus="command";model.waiting_quit=True
+        work.handle(f"MOUSE:0:{rect.x}:{rect.y}")
+        self.assertTrue(model.waiting_quit)
+        self.assertEqual(work.binding_editor.sort,1)
+
     def test_mouse_fragmentation_and_interrupt(self):
         reader=ui.KeyReader()
         self.assertEqual(reader.feed(b"\x1b[<0;12;"),[])

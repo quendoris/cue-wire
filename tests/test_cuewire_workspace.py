@@ -191,7 +191,11 @@ class WorkspaceTests(unittest.TestCase):
         m=ui.LiveModel()
         work=w.Workspace(m,("4=/test/current.wav",))
         work.files=(Path("/test/new.wav"),)
-        with patch.object(session,"private_profile_cues",return_value=["4=/test/current.wav","5=/test/keep.wav"]), \
+        # This fixture supplies its own library; a live user's persisted
+        # directory must never replace it or cause a real directory scan.
+        with patch.object(w,"read_folder",return_value=""), \
+             patch.object(w,"scan_wavs",side_effect=AssertionError("real scan")), \
+             patch.object(session,"private_profile_cues",return_value=["4=/test/current.wav","5=/test/keep.wav"]), \
              patch.object(session,"write_private_profile") as save:
             work.command("slot 4 1")
             save.assert_not_called()

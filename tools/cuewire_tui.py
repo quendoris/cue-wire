@@ -882,7 +882,7 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
     try:
         with TerminalSession() as terminal:
             while not state.terminated:
-                terminal.mouse(work is not None and work.tab==2 and state.focus=="window")
+                terminal.mouse(work is not None and work.tab==2)
                 if engine_alive is not None and not engine_alive():
                     raise RuntimeError("Managed PCM engine exited; closing UI")
                 now=time.monotonic()

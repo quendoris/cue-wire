@@ -871,3 +871,15 @@ and saves the directory, Esc cancels. The keyboard shortcut d remains manual.
 Optional wl-clipboard (wl-paste) is used only on this click. Missing, invalid
 or unavailable clipboard data falls back to manual input. No clipboard history,
 polling, automatic playback, or shell evaluation.
+
+
+### M9.6d — browser input stabilization
+
+Bindings mouse targets remain usable while a text field is open. Search
+filters the visible list while typing (case-insensitive, including Cyrillic);
+Enter accepts the filter, Esc restores it, and Ctrl+U clears the draft.
+Clicking another browser control accepts a visible search filter or cancels
+an unconfirmed non-search edit. Folder navigation clears the old search.
+Invalid directory submissions remain editable. A browser click may leave
+the command dock without executing its draft, except during quit confirmation.
+A library regression fixture explicitly isolates saved user state.

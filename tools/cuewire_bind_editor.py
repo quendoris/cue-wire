@@ -207,7 +207,7 @@ class Editor:
         self.folder=p;self.dirs=sorted(dirs,key=lambda x:x.name.casefold())
         self.files=files;self.meta=meta;self.selected.clear()
         self.offset=self.tree_offset=self.cursor=0
-        self.binding=False;self.pending=[]
+        self.binding=False;self.pending=[];self.search="";self.field=None;self.text=""
         self.message=f"{len(files)} WAV files; nothing played"
 
     def items(self):
@@ -216,12 +216,13 @@ class Editor:
         elif self.sort in (2,3):order.sort(key=lambda p:self.meta[p][self.sort-2],reverse=True)
         groups={Path(p):i for i,g in enumerate(self.groups) for p in g["tracks"]}
         out=[];used=set()
+        query=(self.text if self.field=="search" else self.search).casefold()
         for p in order:
             i=groups.get(p)
             if self.filter==1 and i is None:continue
             if self.filter==2 and i is not None:continue
             tracks=(p,) if i is None else tuple(Path(v) for v in self.groups[i]["tracks"])
-            if not any(self.search.casefold() in q.name.casefold() for q in tracks):continue
+            if not any(query in q.name.casefold() for q in tracks):continue
             if i is None:out.append((tracks,None))
             elif i not in used:
                 used.add(i);out.append((tracks,i))
@@ -306,7 +307,9 @@ class Editor:
 
     def action(self,name):
         if name=="directory":self.field="directory";self.text=str(self.folder or "")
-        elif name=="search":self.field="search";self.text=self.search
+        elif name=="search":
+            self.field="search";self.text=self.search
+            self.message="Type to filter; Enter confirms / Esc restores / Ctrl+U clears"
         elif name=="free":
             new=not self.free
             validate(self.groups,self.stop,new)
@@ -315,8 +318,12 @@ class Editor:
             self.filter=(self.filter+1)%len(FILTERS)
             self.offset=self.cursor=0
             self.action("clear")
-        elif name=="layout":self.layout=(self.layout+1)%len(LAYOUTS);self.offset=0
-        elif name=="sort":self.sort=(self.sort+1)%len(MODES);self.offset=0
+        elif name=="layout":
+            self.layout=(self.layout+1)%len(LAYOUTS);self.offset=self.cursor=0
+            self.message="Layout: "+LAYOUTS[self.layout]
+        elif name=="sort":
+            self.sort=(self.sort+1)%len(MODES);self.offset=self.cursor=0
+            self.message="Sort: "+MODES[self.sort]
         elif name=="assign":
             if not self.selected:raise ValueError("Select tracks first")
             self.binding=True;self.pending=[]
@@ -357,21 +364,67 @@ class Editor:
         if not self.binding:raise ValueError("Select tracks first")
         self.captured("KP_"+n)
 
+    def mouse_target(self,x,y):
+        return next(((kind,value) for rect,kind,value in reversed(self.targets)
+                     if rect.contains(x,y)),None)
+
+    def finish_search(self):
+        self.search=self.text
+        self.field=None;self.text=""
+        self.action("clear")
+        self.message="Search: "+(self.search or "(all tracks)")
+
+    def cancel_field(self):
+        self.field=None;self.text=""
+        self.offset=self.cursor=0
+        self.message="Edit cancelled"
+
+    def handle_mouse(self,key):
+        _,button,x,y=key.split(":");x=int(x);y=int(y);button=int(button)
+        if button in (64,65):
+            if x<getattr(self,"tree_right",0):self.tree_offset=max(0,self.tree_offset+(-1 if button==64 else 1))
+            else:self.offset=max(0,self.offset+(-2 if button==64 else 2))
+            return
+        if button!=0:return
+        target=self.mouse_target(x,y)
+        if target is None:return
+        kind,value=target
+        if self.field:
+            if kind=="action" and value==self.field:return
+            # Search is a transient filter; clicking a result/control accepts
+            # that visible filter. Other unconfirmed edits are discarded.
+            if self.field=="search":self.finish_search()
+            else:self.cancel_field()
+        if kind=="action":
+            if value=="directory":self.click_directory()
+            else:self.action(value)
+        elif kind=="dir":self.open(str(value))
+        elif kind=="track":self.select(value)
+        elif kind=="key":self.keypad(value)
+
     def handle(self,key):
         """True leaves the editor tab; only terminal-local input is consumed."""
         try:
+            # Mouse navigation must not be swallowed by an open text field.
+            if key.startswith("MOUSE:"):
+                self.handle_mouse(key)
+                return False
             if self.field:
-                if key=="ESC":self.field=None;return False
+                if key=="ESC":self.cancel_field();return False
+                before=self.text
                 if key=="BACKSPACE":self.text=self.text[:-1]
                 elif key=="CTRL_U":self.text=""
                 elif key=="ENTER":
-                    field=self.field;value=self.text;self.field=None
+                    field=self.field;value=self.text
                     if field=="directory":self.open(value)
-                    elif field=="search":self.search=value;self.offset=self.cursor=0;self.action("clear")
-                    elif field=="gesture":self.pending=list(sequence(value,self.free));self.message="Enter confirms"
+                    elif field=="search":self.finish_search()
+                    elif field=="gesture":
+                        self.pending=list(sequence(value,self.free));self.message="Enter confirms"
                     elif field=="stop":
                         groups,stop=validate(self.groups,value,self.free);self.commit(groups,stop)
+                    self.field=None;self.text=""
                 elif len(key)==1 and key.isprintable() and len(self.text)<4096:self.text+=key
+                if self.field=="search" and self.text!=before:self.offset=self.cursor=0
                 return False
             if key=="ESC":
                 if self.binding:self.selected.clear();self.binding=False;self.pending=[];return False
@@ -381,23 +434,6 @@ class Editor:
                 return True
             if key=="q":return True
             if key=="DELETE":self.action("unbind");return False
-            if key.startswith("MOUSE:"):
-                _,button,x,y=key.split(":");x=int(x);y=int(y);button=int(button)
-                if button in (64,65):
-                    if x<getattr(self,"tree_right",0):self.tree_offset=max(0,self.tree_offset+(-1 if button==64 else 1))
-                    else:self.offset=max(0,self.offset+(-2 if button==64 else 2))
-                    return False
-                if button&3: return False
-                for rect,kind,value in reversed(self.targets):
-                    if rect.contains(x,y):
-                        if kind=="action":
-                            if value=="directory" and button==0:self.click_directory()
-                            else:self.action(value)
-                        elif kind=="dir":self.open(str(value))
-                        elif kind=="track":self.select(value)
-                        elif kind=="key":self.keypad(value)
-                        break
-                return False
             if self.binding and self.free and key in tuple(f"F{i}" for i in range(1,13)):
                 self.captured(key);return False
             if self.binding and len(key)==1 and key in "0123456789":
@@ -451,13 +487,16 @@ def paint(e,canvas):
     target(3,directory_y,w-6,1,"Directory: "+str(e.folder or "(choose path)"),"action","directory",ui.TEXT)
     left=max(18,min(32,w//4));e.tree_right=left+4
     canvas.write(3,heading_y,"FOLDERS",ui.SITE_ACCENT,True)
-    canvas.write(left+5,heading_y,"TRACKS / "+str(len(e.selected))+" selected"+(" / filter: "+display(e.search) if e.search else ""),ui.SITE_ACCENT,True,maxlen=w-left-8)
+    query=e.text if e.field=="search" else e.search
+    canvas.write(left+5,heading_y,"TRACKS / "+str(len(e.selected))+" selected"+(" / search: "+display(query) if query else ""),ui.SITE_ACCENT,True,maxlen=w-left-8)
     bottom=h-4;rows=max(1,bottom-start_y)
     dirs=([e.folder.parent] if e.folder is not None and e.folder.parent!=e.folder else [])+e.dirs
     e.tree_offset=min(e.tree_offset,max(0,len(dirs)-rows))
     for i,p in enumerate(dirs[e.tree_offset:e.tree_offset+rows]):
         target(3,start_y+i,left,1,(".. / " if p==getattr(e.folder,"parent",None) else "|- ")+p.name,"dir",p)
     items=e.items()
+    if not items:
+        canvas.write(left+5,start_y,"No matching tracks" if query or e.filter else "No WAV tracks",ui.MUTED,maxlen=w-left-8)
     cols=1 if e.layout==1 else 2 if e.layout in (0,3) else 3
     stride=1 if e.layout in (0,1) else 2 if e.layout==2 else 3
     stride=min(stride,rows)
@@ -489,5 +528,5 @@ def paint(e,canvas):
     stop_label="Stop: "+e.stop
     target(x,h-4,len(stop_label),1,stop_label,"action","stop",ui.MUTED)
     canvas.write(3,h-3,display(e.message),ui.MUTED,maxlen=w-6)
-    label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending)+" | Enter confirms | Esc cancels" if e.binding else "Click / Space select | Enter command")
+    label=(e.field+": "+e.text+" | Enter / Esc" if e.field else "Sequence: "+",".join(e.pending)+" | Enter confirms | Esc cancels" if e.binding else "Click / Space select | Enter command")
     canvas.write(3,h-2,display(label),ui.SITE_ACCENT,maxlen=w-6)

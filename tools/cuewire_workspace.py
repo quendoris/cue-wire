@@ -386,6 +386,7 @@ class Workspace:
         next_tab=index%len(TABS)
         if self.tab==2 and next_tab!=2 and self.binding_editor is not None:
             self.binding_editor.action("clear")
+            if self.binding_editor.field:self.binding_editor.cancel_field()
             self.prepare_queue.clear();self.prepare_confirm=None
         self.tab=next_tab
         self.scroll=0
@@ -544,7 +545,15 @@ class Workspace:
         if key in ("CTRL_C","CTRL_D"):
             ui.apply_key(m,key)
             return
-        if key.startswith("MOUSE:") and (self.tab!=2 or m.focus=="command"):
+        if key.startswith("MOUSE:"):
+            if self.tab!=2 or self.binding_editor is None:return
+            if m.focus=="command":
+                # An explicit browser click leaves the dock, but never
+                # bypasses a pending quit confirmation or submits text.
+                _,button,x,y=key.split(":")
+                if m.waiting_quit or button!="0" or self.binding_editor.mouse_target(int(x),int(y)) is None:return
+                m.focus="window";m.command="";m.command_tail=0
+            self.binding_editor.handle(key)
             return
         if m.focus=="command":
             # Quit confirmation always belongs to the original model.
@@ -753,7 +762,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.6c".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.6d".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2

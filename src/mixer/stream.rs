@@ -36,7 +36,7 @@ pub enum State { Idle, Buffering, Playing, Draining, Fading }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
-    pub slot: Option<u8>,
+    pub slot: Option<u16>,
     pub state: State,
     pub queued: usize,
     pub consumed: u64,
@@ -46,7 +46,7 @@ pub struct Status {
 
 #[derive(Clone, Copy)]
 struct Cue {
-    slot: u8,
+    slot: u16,
     ticket: Ticket,
     gain: TrackGain,
     eof: bool,
@@ -111,8 +111,8 @@ impl Stream {
         self.queue.clear();
     }
     pub fn stop(&mut self) { self.cut(); }
-    pub fn start(&mut self, slot:u8, gain:TrackGain) -> Result<Ticket,Error> {
-        if slot>9 { return Err(Error::InvalidSlot); }
+    pub fn start(&mut self, slot:u16, gain:TrackGain) -> Result<Ticket,Error> {
+        if usize::from(slot)>=crate::MAX_TRACKS { return Err(Error::InvalidSlot); }
         let generation=self.generation.checked_add(1).ok_or(Error::ExhaustedTickets)?;
         self.cut();
         self.generation=generation;

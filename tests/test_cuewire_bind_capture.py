@@ -106,8 +106,13 @@ class CaptureTests(unittest.TestCase):
             for bad in ({"gesture":["KP_4"],"tracks":["/music/c.wav"]},{"gesture":["F8"],"tracks":["/music/a.wav"]}):
                 with self.assertRaises(ValueError):work.activate_groups([bad],"KP_Decimal")
             self.assertEqual(req.call_count,1)
+        groups=[{"gesture":["KP_4"],"tracks":["/a.wav"]},
+                {"gesture":["KP_4","KP_7"],"tracks":["/b.wav"]}]
+        self.assertEqual(e.validate(groups,"KP_Decimal",False),(groups,"KP_Decimal"))
         with self.assertRaises(ValueError):
-            e.validate([{"gesture":["KP_4"],"tracks":["/a.wav"]},{"gesture":["KP_4","KP_7"],"tracks":["/b.wav"]}],"KP_Decimal",False)
+            e.validate(groups+[{"gesture":["KP_4","KP_7"],"tracks":["/c.wav"]}],"KP_Decimal",False)
+        with self.assertRaises(ValueError):
+            e.validate(groups,"KP_4",False)
 
     def test_explicit_directory_preparation(self):
         with tempfile.TemporaryDirectory() as d:

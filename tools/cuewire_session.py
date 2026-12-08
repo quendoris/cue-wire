@@ -233,10 +233,12 @@ def refuse_existing()->None:
         raise SessionError("CueWire socket already exists; never hijack or delete it")
 
 
-def wait_live(child:subprocess.Popen, mic:str,monitor:str,timeout:float=7.0)->None:
+def wait_live(child:subprocess.Popen, mic:str,monitor:str,timeout:float=7.0,*,acoustic_child=None)->None:
     import cuewire_tui_live as live
     end=time.monotonic()+timeout
     while time.monotonic()<end:
+        if acoustic_child is not None and acoustic_child.poll() is not None:
+            raise SessionError("F preprocessing exited during startup")
         if child.poll() is not None:
             raise SessionError("CueWire engine exited during startup")
         state=live.read_live()
@@ -300,7 +302,9 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
             command_line,stdin=subprocess.DEVNULL,
             stdout=logfd,stderr=logfd)
         try:
-            if normalize:
+            if acoustic_child is not None:
+                wait_live(child,mic,monitor,timeout=1900.0 if normalize else 7.0,acoustic_child=acoustic_child)
+            elif normalize:
                 wait_live(child,mic,monitor,timeout=1900.0)
             else:
                 wait_live(child,mic,monitor)

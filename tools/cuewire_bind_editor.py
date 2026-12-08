@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shlex
 import stat
+import struct
 import cuewire_keymap as keys
 
 SCHEMA="cuewire-binding-groups-v2"
@@ -24,18 +25,18 @@ def keypad_present():
                 words=path.read_text().split()
                 if not words or len(words)>128:continue
                 # Linux bitmap uses native unsigned long words, high first.
-                bits=8*__import__("struct").calcsize("L")
+                bits=8*struct.calcsize("L")
                 mask=0
                 for word in words:
                     n=int(word,16)
                     if n>=1<<bits:raise ValueError("bad bitmap")
                     mask=(mask<<bits)|n
             except (OSError,ValueError):continue
-            # Ordinary keyboard evidence: Enter and several alphabet keys.
+            # Also accept a separate USB keypad without alphabet keys.
+            if all(mask&(1<<k) for k in (82,79,80,81,75,76,77,71,72,73)):
+                return True
             if all(mask&(1<<k) for k in (28,30,31,32,33)):
                 seen=True
-                if all(mask&(1<<k) for k in (82,79,80,81,75,76,77,71,72,73)):
-                    return True
     except OSError:return None
     return False if seen else None
 
@@ -290,8 +291,8 @@ def paint(e,canvas):
     from cuewire_workspace import display
     w,h=canvas.width,canvas.height
     e.targets=[];e.tree_right=0
-    if w<64 or h<17:
-        canvas.write(2,2,"Binding browser needs 64x17 content area",ui.WARN);return
+    if w<64 or h<13:
+        canvas.write(2,2,"Binding browser needs 64x13 content area; collapse command dock",ui.WARN);return
     bg=(26,43,47)
     for y in range(1,h-1):
         for x in range(1,w-1):canvas.cell(x,y," ",bg=bg)
@@ -307,26 +308,32 @@ def paint(e,canvas):
                 for xx in range(x,x+ww):canvas.cell(xx,yy," ",bg=ui.blend(bg,color,.19))
         canvas.write(x,y,display(label),color,True,maxlen=ww)
         e.targets.append((rect,kind,value))
+    compact=h<19
+    toolbar_y=2 if compact else 3
+    directory_y=3 if compact else 5
+    heading_y=4 if compact else 7
+    start_y=heading_y+1
     x=3
     for label,a in (("["+LAYOUTS[e.layout]+"]","layout"),("[Sort: "+MODES[e.sort]+"]","sort"),("[Search]","search"),("[Load draft]","load")):
-        target(x,3,len(label),1,label,"action",a);x+=len(label)+2
-    target(3,5,w-6,1,"Directory: "+str(e.folder or "(choose path)"),"action","directory",ui.TEXT)
+        target(x,toolbar_y,len(label),1,label,"action",a);x+=len(label)+2
+    target(3,directory_y,w-6,1,"Directory: "+str(e.folder or "(choose path)"),"action","directory",ui.TEXT)
     left=max(18,min(32,w//4));e.tree_right=left+4
-    canvas.write(3,7,"FOLDERS",ui.SITE_ACCENT,True)
-    canvas.write(left+5,7,"TRACKS / "+str(len(e.selected))+" selected"+(" / filter: "+display(e.search) if e.search else ""),ui.SITE_ACCENT,True,maxlen=w-left-8)
-    bottom=h-7;rows=max(1,bottom-8)
+    canvas.write(3,heading_y,"FOLDERS",ui.SITE_ACCENT,True)
+    canvas.write(left+5,heading_y,"TRACKS / "+str(len(e.selected))+" selected"+(" / filter: "+display(e.search) if e.search else ""),ui.SITE_ACCENT,True,maxlen=w-left-8)
+    bottom=h-6;rows=max(1,bottom-start_y)
     dirs=([e.folder.parent] if e.folder is not None and e.folder.parent!=e.folder else [])+e.dirs
     e.tree_offset=min(e.tree_offset,max(0,len(dirs)-rows))
     for i,p in enumerate(dirs[e.tree_offset:e.tree_offset+rows]):
-        target(3,8+i,left,1,(".. / " if p==getattr(e.folder,"parent",None) else "|- ")+p.name,"dir",p)
+        target(3,start_y+i,left,1,(".. / " if p==getattr(e.folder,"parent",None) else "|- ")+p.name,"dir",p)
     items=e.items()
     cols=1 if e.layout==1 else 2 if e.layout in (0,3) else 3
     stride=1 if e.layout in (0,1) else 2 if e.layout==2 else 3
+    stride=min(stride,rows)
     e.cols=cols
     cw=max(1,(w-left-8)//cols);capacity=max(1,rows//stride)*cols;e.capacity=capacity
     e.offset=min(e.offset,max(0,len(items)-capacity));e.cursor=min(e.cursor,max(0,len(items)-1))
     for j,(tracks,i) in enumerate(items[e.offset:e.offset+capacity]):
-        xx=left+5+(j%cols)*cw;yy=8+(j//cols)*stride
+        xx=left+5+(j%cols)*cw;yy=start_y+(j//cols)*stride
         selected=set(tracks)<=e.selected
         label=("> " if j+e.offset==e.cursor else "  ")+("[x] " if selected else "[ ] ")+tracks[0].name
         if i is not None:label+=" +"+str(len(tracks)-1) if len(tracks)>1 else ""
@@ -336,7 +343,7 @@ def paint(e,canvas):
         if stride>1 and len(tracks)>1:canvas.write(xx,yy+1,f"Random group: {len(tracks)} tracks",color,maxlen=cw-1)
         elif e.layout==1 and i is None:canvas.write(w-18,yy,str(e.meta.get(tracks[0],(0,0))[0])+" B",ui.MUTED,maxlen=15)
     x=3
-    for label,a in (("[Assign]","assign"),("[Unbind]","unbind"),("[Clear]","clear"),("[Stop key]","stop"),("[Save draft]","save")):
+    for label,a in (("[Unbind]","unbind"),("[Clear]","clear"),("[Stop key]","stop"),("[Save draft]","save")):
         target(x,h-6,len(label),1,label,"action",a,ui.SITE_ACCENT);x+=len(label)+1
     target(x,h-6,6,1,"[free]","action","free",(105,162,244) if e.free else ui.MUTED,e.free)
     if e.free:target(x+7,h-6,7,1,"[Chord]","action","chord",ui.SITE_ACCENT)

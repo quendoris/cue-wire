@@ -219,8 +219,10 @@ impl Pcm {
         let result=graph_command("startup",&names).output().map_err(err)?;
         if !result.status.success(){return Err(format!("PCM graph check: {}",String::from_utf8_lossy(&result.stderr)));}
         let now=Instant::now();
+        let mut gains=Gains::default();
+        if normalization.is_some(){gains.music_local=Gain::new(8000).map_err(err)?;}
         Ok(Self{capture_child,send_child,local_child,input,send,local,
-            stream:Stream::new(Gains::default()),decoder:None,normalization,block:Block::new(),scope:Scope{frames:std::collections::VecDeque::with_capacity(SCOPE_FRAMES),cursor:0},
+            stream:Stream::new(gains),decoder:None,normalization,block:Block::new(),scope:Scope{frames:std::collections::VecDeque::with_capacity(SCOPE_FRAMES),cursor:0},
             graph_args:names,check:None,check_started:now,last_check:now,
             last_input:now,last_send:now,last_local:now})
     }

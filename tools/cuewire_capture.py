@@ -38,6 +38,25 @@ def font_paths():
             return paths
     raise ValueError("Install DejaVu Sans Mono or provide both capture font paths")
 
+# Unicode Braille bit order, also used by cuewire_diagnostics.DOTS.
+BRAILLE_DOTS = ((1, 2, 4, 64), (8, 16, 32, 128))
+
+def braille_mask(bits, cw, ch):
+    """Rasterize actual 2x4 dot occupancy, independently of font coverage."""
+    from PIL import Image, ImageDraw
+    if not 0 <= bits <= 255 or cw < 4 or ch < 8:
+        raise ValueError("Invalid Braille mask or cell geometry")
+    mask = Image.new("L", (cw, ch))
+    draw = ImageDraw.Draw(mask)
+    radius = min(cw // 8, ch // 16)
+    for col, flags in enumerate(BRAILLE_DOTS):
+        for row, bit in enumerate(flags):
+            if bits & bit:
+                x = (2*col+1)*cw//4
+                y = (2*row+1)*ch//8
+                draw.ellipse((x-radius,y-radius,x+radius,y+radius), fill=255)
+    return mask
+
 def render(canvas, fonts, size=SIZE):
     from PIL import Image, ImageDraw, ImageFont
     width, height = size
@@ -69,12 +88,15 @@ def render(canvas, fonts, size=SIZE):
                 continue
             key = (cell.char, bool(cell.bold))
             if key not in masks:
-                font = loaded[int(key[1])]
-                ascent, descent = font.getmetrics()
-                baseline = (ch-ascent-descent)//2 + ascent
-                mask = Image.new("L", (cw,ch))
-                ImageDraw.Draw(mask).text(((cw-font.getlength(cell.char))/2,baseline),
-                                          cell.char,font=font,fill=255,anchor="ls")
+                if len(cell.char) == 1 and 0x2800 <= ord(cell.char) <= 0x28ff:
+                    mask = braille_mask(ord(cell.char)-0x2800, cw, ch)
+                else:
+                    font = loaded[int(key[1])]
+                    ascent, descent = font.getmetrics()
+                    baseline = (ch-ascent-descent)//2 + ascent
+                    mask = Image.new("L", (cw,ch))
+                    ImageDraw.Draw(mask).text(((cw-font.getlength(cell.char))/2,baseline),
+                                              cell.char,font=font,fill=255,anchor="ls")
                 masks[key] = mask
             img.paste(fg, (px,py,px+cw,py+ch), masks[key])
     return img, {"cell_width":cw,"cell_height":ch,"font_px":fs,
@@ -98,7 +120,7 @@ def capture_canvas(canvas, directory, *, live, tab, size=SIZE):
     try:
         png = tmp/"frame.png"
         img.save(png,format="PNG")
-        manifest = {"schema":1,"generator":"cuewire-canvas-capture/0.1",
+        manifest = {"schema":1,"generator":"cuewire-canvas-capture/0.2",
                     "kind":"rendered-live-canvas" if live else "rendered-demo-canvas",
                     "captured_utc":timestamp.isoformat(),"tab_index":tab,
                     "columns":canvas.width,"rows":canvas.height,

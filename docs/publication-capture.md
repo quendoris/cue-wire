@@ -78,6 +78,19 @@ designed to vary over the existing 100 ms view; exact shape depends on
 actual audio, gain and timing. No audio capture files are created by
 this screenshot helper.
 
-Pending operator tests: exact 4K output, font legibility, F12 propagation
-inside systemd scope, and physical meters. No screenshot or local
-/data/mus creation claimed by the remote commit.
+## Capture renderer 0.2 — Braille glyph correction
+
+Operator captures demonstrated successful F12 and live Diagnostics export,
+but the original font path drew missing-glyph rectangles for U+2800–U+28FF.
+Version 0.2 draws the exact Unicode 2x4 dot masks geometrically in the
+original cells, retaining their foreground/background colors. All other
+glyphs retain the existing font path. No audio data, meter algorithms,
+plot geometry, or terminal rendering changed. Older PNGs remain untouched;
+their manifests contain only a Canvas hash, not the original cells, so
+the affected Diagnostics shots need a fresh capture. New tests cover all
+256 dot patterns at multiple cell sizes and integrated color/blank-cell
+rendering. Operator regression and new physical capture pending.
+
+To distinguish new output, check manifest generator cuewire-canvas-capture/0.2.
+Verify original PNG dimensions locally; uploaded chat previews may be resized.
+

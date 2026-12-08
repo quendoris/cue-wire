@@ -36,7 +36,7 @@ pub struct Config {
 pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), RunPcmNormalized(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u8), Toggle(u8), Tap(u8), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u8>) }
+pub enum Control { Play(u8), Toggle(u8), Tap(u8), Hotkey(u8,bool,String), Capture(bool), CapturePoll, Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u8>) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -65,6 +65,17 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
             let value=v.parse::<u16>().map_err(|_|"invalid gain")?;
             if value>10000 {return Err("gain needs basis points 0..10000".into());}
             Ok(Control::Gain(n.clone(),value))
+        },
+        [s] if s=="capture-poll"=>Ok(Control::CapturePoll),
+        [s,v] if s=="capture" && (v=="on" || v=="off")=>Ok(Control::Capture(v=="on")),
+        [s,n,mode,chord] if s=="hotkey"=>{
+            let id=n.parse::<u8>().map_err(|_|"invalid hotkey slot")?;
+            if n.len()!=1 || id>9 || (mode!="single" && mode!="double") ||
+               chord.is_empty() || chord.len()>80 ||
+               !chord.bytes().all(|c|c.is_ascii_alphanumeric() || c==b'_' || c==b'+'){
+                return Err("invalid hotkey".into());
+            }
+            Ok(Control::Hotkey(id,mode=="double",chord.clone()))
         },
         [s] if s=="stop"=>Ok(Control::Stop),
         [s] if s=="status"=>Ok(Control::Status),

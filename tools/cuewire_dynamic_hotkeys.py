@@ -209,7 +209,7 @@ def render_install(mapping:dict[str,str],token:str,ident:str)->str:
     entries=desired(canonical)
     lines=[
         f"assert(_G.{GLOBAL} == nil, 'CueWire dynamic owner already exists')",
-        f"local owner = {{ token = {lua_string(token)}, handles = {{}} }}",
+        f"local owner = {{ token = {lua_string(token)}, handles = {{}}, free_handles = {{}} }}",
         f"_G.{GLOBAL} = owner",
     ]
     # Panic FIRST, so startup is interruptible as early as possible.
@@ -279,7 +279,7 @@ def free_registrations(chords)->list[tuple[str,str,str]]:
     result=[]
     for chord in sorted(set(chords)):
         canonical=keymap.parse_key(chord)
-        if canonical!=chord or canonical.endswith(" x2") or canonical in keymap.KEYS:
+        if canonical!=chord or canonical.endswith(" x2") or canonical in keymap.KEYS or canonical in ("CTRL + C","CTRL + D"):
             raise HotkeyError("Invalid extra free chord")
         label="free:"+canonical.replace(" ","")
         result.append(("cue:0",canonical,label))
@@ -293,13 +293,20 @@ def render_free_add(chords,token,ident)->str:
     validate_token(token);validate_token(ident)
     lines=[f"local owner = assert(_G.{GLOBAL})",
            f"assert(owner.token == {lua_string(token)}, 'CueWire owner changed')"]
+    chords=sorted(set(chords))
+    for chord in chords:
+        c=lua_string(chord.replace(" ",""))
+        lines.append(f"assert(owner.free_handles[{c}] == nil); owner.free_handles[{c}] = {{}}")
     for action,actual,label in free_registrations(chords):
         canonical=label.split(" ",1)[0][5:]
         command=shlex.join([sys.executable,str(SCRIPT),"dispatch",ident,action,canonical])
         flags=("{ dont_inhibit = true, repeating = false, description = "+
                lua_string(description(token,label))+" }")
-        lines.append("owner.handles[#owner.handles + 1] = assert(hl.bind("+
-                     lua_string(actual)+", hl.dsp.exec_cmd("+lua_string(command)+"), "+flags+"))")
+        c=lua_string(canonical)
+        lines.append("do local h = assert(hl.bind("+lua_string(actual)+
+                     ", hl.dsp.exec_cmd("+lua_string(command)+"), "+flags+")); "+
+                     "owner.handles[#owner.handles + 1] = h; "+
+                     f"local hs = owner.free_handles[{c}]; hs[#hs + 1] = h end")
     return "; ".join(lines)
 
 
@@ -309,6 +316,7 @@ def extend_free(mapping,token,known,wanted,rows=None):
     An uncertain partial change is fatal to the enclosing session.
     """
     require_inside()
+    require_lua()
     ident=invocation()
     known=set(known);wanted=set(wanted)
     if len(known|wanted)>200:raise HotkeyError("Too many free registrations")
@@ -329,6 +337,45 @@ def extend_free(mapping,token,known,wanted,rows=None):
     except (HotkeyError,OSError,RuntimeError) as exc:
         raise FreeMutationError("Free registration uncertain; stop owned session") from exc
     return known|extra
+
+
+def render_free_remove(chords,token):
+    validate_token(token)
+    lines=[f"local owner = assert(_G.{GLOBAL})",
+           f"assert(owner.token == {lua_string(token)}, 'CueWire owner changed')"]
+    for chord in sorted(set(chords)):
+        free_registrations([chord])
+        c=lua_string(chord.replace(" ",""))
+        lines.append(f"for _, h in ipairs(assert(owner.free_handles[{c}])) do "+
+                     "local found = nil; for i, v in ipairs(owner.handles) do "+
+                     "if v == h then found = i; break end end; assert(found); "+
+                     "h:unbind(); table.remove(owner.handles, found) end; "+
+                     f"owner.free_handles[{c}] = nil")
+    return "; ".join(lines)
+
+
+def trim_free(mapping,token,known,wanted):
+    """Release only removed explicitly owned extra handles."""
+    known=set(known);wanted=set(wanted);removed=known-wanted
+    if not removed:return known
+    require_inside();invocation()
+    current=bindings()
+    if verification(mapping,token,current,known):
+        raise FreeMutationError("Free ownership changed before release")
+    owned=marked(current,token)
+    labels={description(token,suffix) for _,_,suffix in free_registrations(removed)}
+    dropping=[row for row in owned if row.get("description") in labels]
+    foreign=[r for r in current if r not in owned]
+    if any(base_of(a)==base_of(b) and a.get("modmask")==b.get("modmask")
+           for a in dropping for b in foreign):
+        raise FreeMutationError("Foreign duplicate prevents safe free release")
+    try:
+        lua_eval(render_free_remove(removed,token))
+        if verification(mapping,token,bindings(),wanted):
+            raise HotkeyError("Free release not verified")
+    except (HotkeyError,OSError,RuntimeError) as exc:
+        raise FreeMutationError("Free release uncertain; stop owned session") from exc
+    return wanted
 
 
 def install(mapping:dict[str,str],token:str)->None:

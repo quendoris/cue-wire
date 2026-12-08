@@ -200,6 +200,7 @@ class CaptureTests(unittest.TestCase):
         ui.apply_key(m,"BACKSPACE");self.assertEqual(m.command,"ac")
         ui.apply_key(m,"RIGHT");ui.apply_key(m,"d");self.assertEqual(m.command,"acd")
         work=w.Workspace(ui.Model());work.handle("RIGHT")
-        self.assertEqual(work.tab,1)
+        self.assertEqual(work.tab,0)
+        self.assertEqual(work.model.selected,1)
 
 if __name__=="__main__":unittest.main()

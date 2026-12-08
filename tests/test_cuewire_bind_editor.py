@@ -216,7 +216,7 @@ class EditorTests(unittest.TestCase):
         model=ui.Model(motion=False);work=w.Workspace(model)
         work.switch(2)
         canvas,geo=w.paint(work,130,42)
-        original,_=ui.paint(model,130,42)
+        original,_=ui.paint(model,130,42,workspace_nav=True)
         self.assertEqual(canvas.cells[geo.dock.y:],original.cells[geo.dock.y:])
         self.assertIn("BINDINGS / MUSIC OBJECTS",canvas.plain())
         self.assertTrue(work.binding_editor.targets)

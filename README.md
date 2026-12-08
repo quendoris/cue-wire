@@ -883,3 +883,7 @@ an unconfirmed non-search edit. Folder navigation clears the old search.
 Invalid directory submissions remain editable. A browser click may leave
 the command dock without executing its draft, except during quit confirmation.
 A library regression fixture explicitly isolates saved user state.
+
+### M9.6e — independent workspace navigation and command caret
+
+Use Tab / Shift+Tab (outside the command dock) or left-click a tab title to switch tabs. Arrow keys stay inside the current tab: Overview panels, Bindings tracks, Mixer gain controls, or vertical scrolling. In the command dock Left/Right move the caret; the caret highlights an existing character cell instead of inserting a glyph. The input viewport follows the caret. No new global bindings or persistent settings.

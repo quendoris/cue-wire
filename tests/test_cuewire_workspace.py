@@ -25,7 +25,7 @@ class WorkspaceTests(unittest.TestCase):
                 model=ui.Model(motion=False,focus=focus)
                 model.command="status" if focus=="command" else ""
                 work=w.Workspace(model)
-                original,geometry=ui.paint(model,width,height)
+                original,geometry=ui.paint(model,width,height,workspace_nav=True)
                 for tab in range(len(w.TABS)):
                     with self.subTest(size=(width,height),focus=focus,tab=tab):
                         work.switch(tab)
@@ -72,6 +72,41 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(work.tab,5)
         work.handle("TAB")
         self.assertEqual(work.tab,0)
+
+    def test_arrows_never_switch_top_tabs_and_mouse_targets_all_tabs(self):
+        m=ui.Model(motion=False);work=w.Workspace(m)
+        for width,height in ((68,23),(100,32),(130,42)):
+            for index in range(len(w.TABS)):
+                work.switch(index)
+                for key in ("LEFT","RIGHT","UP","DOWN"):
+                    work.handle(key)
+                    self.assertEqual(work.tab,index)
+                w.paint(work,width,height)
+                self.assertEqual(len(work.tab_targets),6)
+                target=(index+1)%6
+                rect=next(r for r,i in work.tab_targets if i==target)
+                work.handle(f"MOUSE:0:{rect.x+rect.w//2}:{rect.y}")
+                self.assertEqual(work.tab,target)
+        work.switch(2);work.handle("ESC")
+        self.assertEqual(work.tab,2)
+        work.handle("TAB");self.assertEqual(work.tab,3)
+        work.handle("BACKTAB");self.assertEqual(work.tab,2)
+
+    def test_tab_click_cancels_draft_without_execution_or_quit_bypass(self):
+        m=ui.Model(focus="command",command="play 4");work=w.Workspace(m)
+        w.paint(work,100,32)
+        rect=next(r for r,i in work.tab_targets if i==4)
+        with patch.object(m,"execute",side_effect=AssertionError("command executed")):
+            work.handle(f"MOUSE:0:{rect.x}:{rect.y}")
+        self.assertEqual(work.tab,4)
+        self.assertEqual(m.focus,"window")
+        self.assertEqual(m.command,"")
+        m.waiting_quit=True;m.focus="command"
+        w.paint(work,100,32)
+        rect=next(r for r,i in work.tab_targets if i==1)
+        work.handle(f"MOUSE:0:{rect.x}:{rect.y}")
+        self.assertEqual(work.tab,4)
+        self.assertTrue(m.waiting_quit)
 
     def test_mixer_demo_slider_is_bounded_and_independent(self):
         m=ui.Model()

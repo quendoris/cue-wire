@@ -552,6 +552,7 @@ class Cell:
     fg: tuple[int,int,int] = TEXT
     bg: tuple[int,int,int] = SITE_DARK
     bold: bool = False
+    cursor: bool = False
 
 
 class Canvas:
@@ -576,6 +577,7 @@ class Canvas:
             target.char=char
             target.fg=fg
             target.bold=bold
+            target.cursor=False
             if bg is not None:
                 target.bg=bg
 
@@ -607,17 +609,29 @@ class Canvas:
     def plain(self)->str:
         return "\n".join("".join(c.char for c in row) for row in self.cells)
 
+    def mark_cursor(self,x:int,y:int):
+        if 0<=x<self.width and 0<=y<self.height:
+            self.cells[y][x].cursor=True
+
+    def mono_ansi(self)->str:
+        out=[]
+        for i,row in enumerate(self.cells):
+            out.append(f"\x1b[{i+1};1H")
+            for cell in row:
+                out.append("\x1b[7m"+cell.char+"\x1b[27m" if cell.cursor else cell.char)
+        return "".join(out)
+
     def ansi(self)->str:
         out=["\x1b[H"]
         for row_number,row in enumerate(self.cells):
             out.append(f"\x1b[{row_number+1};1H")
             prev=None
             for cell in row:
-                key=(cell.fg,cell.bg,cell.bold)
+                key=(cell.fg,cell.bg,cell.bold,cell.cursor)
                 if key!=prev:
-                    fg,bg,bold=key
+                    fg,bg,bold,cursor=key
                     out.append(
-                        f"\x1b[{'1' if bold else '22'};"
+                        f"\x1b[{'1' if bold else '22'};{'7' if cursor else '27'};"
                         f"38;2;{fg[0]};{fg[1]};{fg[2]};"
                         f"48;2;{bg[0]};{bg[1]};{bg[2]}m")
                     prev=key
@@ -626,7 +640,7 @@ class Canvas:
         return "".join(out)+"\x1b[0m"
 
 
-def paint(model:Model,width:int,height:int,seconds:float=0.0)->tuple[Canvas,Layout]:
+def paint(model:Model,width:int,height:int,seconds:float=0.0,*,workspace_nav=False)->tuple[Canvas,Layout]:
     result=Canvas(width,height, seconds if model.motion else 0.0)
     geometry=layout(width,height,model.focus=="command")
     if not geometry.adequate:
@@ -660,9 +674,16 @@ def paint(model:Model,width:int,height:int,seconds:float=0.0)->tuple[Canvas,Layo
         for i,msg in enumerate(rows):
             result.write(dock.x+2,dock.y+2+i,crop(msg,dock.w-4),MUTED)
         prompt="confirm> " if model.waiting_quit else "cuewire> "
-        result.write(dock.x+2,dock.y+dock.h-2,
-                     crop(prompt+model.command[:len(model.command)-min(len(model.command),getattr(model,"command_tail",0))]+"▌"+model.command[len(model.command)-min(len(model.command),getattr(model,"command_tail",0)):],dock.w-4),
-                     SITE_ACCENT,maxlen=dock.w-4)
+        # The caret is a style on a cell, not a character inserted into
+        # the command. Keep the insertion point visible in long commands.
+        x,y=dock.x+2,dock.y+dock.h-2
+        width_available=dock.w-4
+        line=terminal_text(prompt+model.command)
+        position=len(prompt)+len(model.command)-min(len(model.command),getattr(model,"command_tail",0))
+        start=max(0,position-width_available+1)
+        result.write(x,y," "*width_available,SITE_ACCENT)
+        result.write(x,y,line[start:start+width_available],SITE_ACCENT)
+        result.mark_cursor(x+position-start,y)
     else:
         # Exactly one line when the command dock does not own focus.
         dock_fill=blend(SITE_DARK,SITE_PANEL,.82)
@@ -676,6 +697,8 @@ def paint(model:Model,width:int,height:int,seconds:float=0.0)->tuple[Canvas,Layo
     foot=("TAB/ARROWS panels   ENTER command   ESC collapse   CTRL+C end session"
           if isinstance(model,LiveModel) and model.managed else
           "TAB/ARROWS windows   ENTER command   ESC collapse   CTRL+C close")
+    if workspace_nav:
+        foot="TAB/CLICK tabs  ARROWS local  ENTER command  ESC back  CTRL+C exit"
     result.write(2,geometry.footer.y,crop(foot,width-4),MUTED)
     return result,geometry
 
@@ -882,7 +905,7 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
     try:
         with TerminalSession() as terminal:
             while not state.terminated:
-                terminal.mouse(work is not None and work.tab==2)
+                terminal.mouse(work is not None)
                 if engine_alive is not None and not engine_alive():
                     raise RuntimeError("Managed PCM engine exited; closing UI")
                 now=time.monotonic()
@@ -908,9 +931,7 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                         from cuewire_workspace import paint as paint_workspace
                         canvas,_=paint_workspace(work,w,h,now)
                     sys.stdout.write((
-                        "".join(f"\x1b[{i+1};1H"+line
-                                for i,line in enumerate(canvas.plain().splitlines()))
-                        if mono else canvas.ansi()))
+                        canvas.mono_ansi() if mono else canvas.ansi()))
                     sys.stdout.flush()
                     last_frame=now
                 ready,_,_=select.select([sys.stdin.fileno()],[],[],.045)

@@ -89,6 +89,30 @@ class QuendorisCompactTUIChecks(unittest.TestCase):
         _,collapsed2=t.paint(m,100,32)
         self.assertEqual(collapsed2.dock.h,1)
 
+    def test_command_cursor_styles_existing_cell_without_text_gap(self):
+        m=t.Model(focus="command",command="ыав")
+        m.command_tail=1
+        canvas,g=t.paint(m,100,32)
+        x,y=g.dock.x+2,g.dock.y+g.dock.h-2
+        line=canvas.plain().splitlines()[y]
+        self.assertEqual(line[x:x+12],"cuewire> ыав")
+        positions=[(i,j,c.char) for j,row in enumerate(canvas.cells)
+                   for i,c in enumerate(row) if c.cursor]
+        self.assertEqual(positions,[(x+11,y,"в")])
+        self.assertIn("\x1b[7mв\x1b[27m",canvas.mono_ansi())
+        self.assertIn("7;38;2;",canvas.ansi())
+        m.command_tail=0
+        canvas,g=t.paint(m,100,32)
+        self.assertTrue(canvas.cells[y][x+12].cursor)
+        self.assertEqual(canvas.cells[y][x+12].char," ")
+        m.command="a"*96
+        canvas,g=t.paint(m,68,23)
+        cursor=[(i,j) for j,row in enumerate(canvas.cells)
+                for i,c in enumerate(row) if c.cursor]
+        self.assertEqual(cursor,[(g.dock.x+g.dock.w-3,g.dock.y+g.dock.h-2)])
+        m.focus="window"
+        self.assertFalse(any(c.cursor for row in t.paint(m,100,32)[0].cells for c in row))
+
     def test_tab_arrows_and_shift_tab_select_exactly_six_windows(self):
         m=t.Model()
         for i in range(6):

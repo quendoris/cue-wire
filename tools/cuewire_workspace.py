@@ -93,6 +93,7 @@ class Workspace:
     def __init__(self,model:ui.Model,cues:tuple[str,...]=()):
         self.model=model
         self.tab=0
+        self.tab_targets=[]
         self.scroll=0
         self.gain_row=0
         self.gains=[100,45,35,80]
@@ -546,12 +547,18 @@ class Workspace:
             ui.apply_key(m,key)
             return
         if key.startswith("MOUSE:"):
+            _,button,x,y=key.split(":");x=int(x);y=int(y)
+            if m.waiting_quit:return
+            if button=="0":
+                for rect,index in self.tab_targets:
+                    if rect.contains(x,y):
+                        m.focus="window";m.command="";m.command_tail=0
+                        self.switch(index)
+                        return
             if self.tab!=2 or self.binding_editor is None:return
             if m.focus=="command":
-                # An explicit browser click leaves the dock, but never
-                # bypasses a pending quit confirmation or submits text.
-                _,button,x,y=key.split(":")
-                if m.waiting_quit or button!="0" or self.binding_editor.mouse_target(int(x),int(y)) is None:return
+                # A browser click leaves the dock without submitting text.
+                if button!="0" or self.binding_editor.mouse_target(x,y) is None:return
                 m.focus="window";m.command="";m.command_tail=0
             self.binding_editor.handle(key)
             return
@@ -582,10 +589,8 @@ class Workspace:
                 self.capture_poll_at=0.0
                 self.binding_editor.handle(key)
             elif self.binding_editor.handle(key):
-                self.switch(0)
-            return
-        if self.tab!=4 and key in ("LEFT","RIGHT"):
-            self.switch(self.tab+(1 if key=="RIGHT" else -1))
+                # Esc/q leave the editor interaction, not the top-level tab.
+                self.binding_editor.action("clear")
             return
         if self.tab==0:
             ui.apply_key(m,key)
@@ -757,12 +762,13 @@ def paint_meters(work:Workspace,canvas:ui.Canvas,area:ui.Rect)->None:
 
 def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
     m=work.model
-    canvas,geo=ui.paint(m,width,height,seconds)
+    work.tab_targets=[]
+    canvas,geo=ui.paint(m,width,height,seconds,workspace_nav=True)
     if not geo.adequate:
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.6d".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.6e".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2
@@ -771,6 +777,8 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         label=("["+short+"]" if i==work.tab else " "+short+" ")
         canvas.write(x,2,label,ui.SITE_ACCENT if i==work.tab else ui.MUTED,
                      bold=i==work.tab)
+        actual=min(len(label),max(0,width-2-x))
+        if actual:work.tab_targets.append((ui.Rect(x,2,actual,1),i))
         x+=len(label)+1
     if work.tab==0:
         return canvas,geo

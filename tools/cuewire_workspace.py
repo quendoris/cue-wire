@@ -145,6 +145,39 @@ class Workspace:
             owned,self.meters=self.meters,None
             owned.close()
 
+    def activate_groups(self,groups,stop)->None:
+        # This checkpoint uses only the already prepared exact cue paths.
+        # Do not run FFmpeg or scan files on the audio processing thread.
+        from cuewire_dynamic_hotkeys import bindings,verification,desired,PREFIX,invocation
+        invocation()
+        mapping=keymap.read_profile()
+        rows=bindings()
+        tokens={str(row.get("description",""))[len(PREFIX):].split(" ",1)[0]
+                for row in rows if str(row.get("description","")).startswith(PREFIX)}
+        if len(tokens)!=1 or verification(mapping,next(iter(tokens)),rows):
+            raise ValueError("Managed registrations changed; restart before applying groups")
+        active=desired(mapping)
+        if active.get("stop")!=stop:
+            raise ValueError("Stop key change needs legacy bind stop + session restart")
+        allowed={v for a,v in active.items() if a.startswith("cue:")}
+        paths={str(p):n for n,p in self.running_cues.items()}
+        encoded=[]
+        for g in groups:
+            if any(c not in allowed for c in g["gesture"]):
+                raise ValueError("Chord not registered; configure managed keymap first")
+            if any(p not in paths for p in g["tracks"]):
+                raise ValueError("Track not prepared: add via Library, save library, restart")
+            encoded.append(",".join(c.replace(" ","") for c in g["gesture"])+"="+
+                           "".join(str(paths[p]) for p in g["tracks"]))
+        result=protocol.request("group-map "+("|".join(encoded) or "-"),timeout_seconds=.5)
+        if result!="OK groups applied":
+            raise ValueError("Engine rejected group map: "+display(result)[:80])
+
+    def setup_editor(self,editor):
+        if self.live and self.model.managed:
+            editor.activate=self.activate_groups
+        return editor
+
     def sync_capture(self)->None:
         if not self.live or not self.model.managed or self.model.terminated:return
         e=self.binding_editor
@@ -218,7 +251,7 @@ class Workspace:
         self.tab=next_tab
         self.scroll=0
         if self.tab==2 and self.binding_editor is None:
-            self.binding_editor=bind_editor.Editor(allow_io=self.live)
+            self.binding_editor=self.setup_editor(bind_editor.Editor(allow_io=self.live))
         if self.tab==3 and self.live and not self.library_loaded:
             self.library_loaded=True
             try:
@@ -233,6 +266,15 @@ class Workspace:
         """Handle workspace commands only. Original dock/history remain intact."""
         entered=command.strip()
         m=self.model
+        if entered in ("binds save","binds load","binds apply"):
+            try:
+                self.switch(2)
+                self.binding_editor.action(entered.split()[1])
+                m.add(display(self.binding_editor.message))
+                m.focus="window"
+            except (ValueError,OSError,RuntimeError) as exc:
+                m.add("REFUSED BINDS: "+display(exc)[:100])
+            return True
         if entered=="binds" or entered.startswith("binds "):
             try:
                 folder,free=bind_editor.options(entered)
@@ -240,7 +282,7 @@ class Workspace:
                     if folder is not None or free!=self.binding_editor.free:
                         raise ValueError("Save or discard the current binding draft first")
                 else:
-                    self.binding_editor=bind_editor.Editor(folder,free,allow_io=self.live)
+                    self.binding_editor=self.setup_editor(bind_editor.Editor(folder,free,allow_io=self.live))
                 self.switch(2)
                 m.focus="window"
             except (ValueError,OSError,RuntimeError) as exc:
@@ -379,8 +421,15 @@ class Workspace:
             self.switch(self.tab+(1 if key=="TAB" else -1))
             return
         if self.tab==2 and self.binding_editor is not None:
-            if key in (":",) and self.binding_editor.field is None:
+            if self.binding_editor.field is None and (key==":" or (key=="ENTER" and not self.binding_editor.binding)):
                 ui.apply_key(m,key)
+            elif key=="ENTER" and self.binding_editor.binding and self.binding_editor.field is None:
+                # Drain both bounded queued keys before confirming. This also
+                # handles a physical key followed immediately by Enter.
+                for _ in range(3):
+                    if not self.poll_capture(float("inf")):break
+                self.capture_poll_at=0.0
+                self.binding_editor.handle(key)
             elif self.binding_editor.handle(key):
                 self.binding_editor=None
                 self.switch(0)
@@ -560,7 +609,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.5b".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.5c".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2

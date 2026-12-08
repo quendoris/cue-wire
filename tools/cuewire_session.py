@@ -164,7 +164,7 @@ def directory_cues(folder:str)->list[str]:
             if e.name.lower().endswith(".wav") and e.is_file(follow_symlinks=False):
                 files.append(Path(e.path))
     files.sort(key=lambda x:(x.name.casefold(),x.name))
-    return parse_cues([f"{i}={p}" for i,p in enumerate(files)])
+    return parse_cues([f"{i}={p}" for i,p in enumerate(files)]) if files else []
 
 
 def restore_pcm_cues(cues:list[str])->list[str]:

@@ -302,6 +302,10 @@ class Workspace:
         else:
             editor.action("load")
             self.model.add("Saved bindings restored")
+        # The initial --library-dir is also an explicit selection. Do not
+        # overwrite a previously saved browser directory merely on restart.
+        if not saved and initial_folder:
+            self.remember_folder(str(editor.folder))
         editor.on_folder=self.remember_folder
 
     def setup_editor(self,editor):

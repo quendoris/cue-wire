@@ -224,6 +224,21 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(w.read_folder(),str(b))
                 self.assertEqual(work.folder,str(b))
 
+    def test_first_explicit_library_folder_survives_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);audit=root/"audit";audit.mkdir(mode=0o700)
+            music=root/"music";music.mkdir()
+            with patch.object(keymap,"DIRECTORY",audit), \
+                 patch.object(w,"FOLDER_PROFILE",audit/"folder.json"), \
+                 patch.object(w.bind_editor,"PROFILE",audit/"groups.json"):
+                first=w.Workspace(ui.LiveModel(managed=True))
+                first.restore_state(str(music))
+                self.assertEqual(w.read_folder(),str(music))
+                second=w.Workspace(ui.LiveModel(managed=True))
+                second.restore_state()
+                self.assertEqual(second.binding_editor.folder,music)
+                self.assertEqual(second.folder,str(music))
+
     def test_device_identifiers_wrap_and_scroll(self):
         m=ui.LiveModel()
         m.report=backend.LiveReport(True,"ready",mic="alsa_input."+"x"*120,

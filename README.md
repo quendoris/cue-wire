@@ -837,3 +837,27 @@ physical 0 -> 23 -> 0 registration/cleanup sequence must pass before
 claiming acceptance. Live gain stages and M6 DSP remain separate.
 
 See [M7.6 dynamic hotkey lifecycle and recovery](docs/m7-dynamic-hotkeys.md).
+
+
+### M9.6b — shared gesture prefixes and private session state
+
+- Single keys without a two-key prefix remain immediate.
+- If a single key also begins a two-key assignment, defer that single
+  until the existing 400 ms gesture window expires. A matching second key
+  wins, including a repeated key (40–400 ms); a nonmatching second key
+  cancels the incomplete gesture. An incomplete pair without a single
+  assignment plays nothing.
+- Stop, capture-mode transitions, map replacement and quit clear the
+  pending gesture. Super+C remains an independent immediate scoped kill.
+- In managed PCM mode, confirmed assignments and explicit directory
+  selections are stored in the existing private .audit JSON profiles.
+  On manual startup, persisted track paths are included in preparation
+  and the saved group map is activated before the workspace opens.
+  Restore never starts music. A missing/invalid saved path or failed
+  activation refuses startup instead of silently discarding the profile.
+- The saved browser folder takes precedence for display. An explicitly
+  supplied --library-dir still selects the initial prepared WAVs; saved
+  group paths are also prepared. Without that flag, the saved folder is
+  used unless explicit --cue arguments are supplied.
+- No autostart, new daemon, global settings mutation, or Git-tracked
+  personal state. Restart and physical hotkey/cleanup checks are required.

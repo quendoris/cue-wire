@@ -213,7 +213,7 @@ class Workspace:
     def activate_groups(self,groups,stop)->None:
         # This checkpoint uses only the already prepared exact cue paths.
         # Do not run FFmpeg or scan files on the audio processing thread.
-        from cuewire_dynamic_hotkeys import bindings,verification,desired,PREFIX,invocation,extend_free,FreeMutationError
+        from cuewire_dynamic_hotkeys import bindings,verification,desired,PREFIX,invocation,extend_free,trim_free,FreeMutationError
         invocation()
         mapping=keymap.read_profile()
         rows=bindings()
@@ -253,6 +253,11 @@ class Workspace:
         if result!="OK groups applied":
             if previous!=self.free_chords:self.model.terminated=True
             raise ValueError("Engine rejected group map: "+display(result)[:80])
+        if self.free_chords-extra:
+            try:self.free_chords=trim_free(mapping,next(iter(tokens)),self.free_chords,extra)
+            except (OSError,RuntimeError,ValueError):
+                self.model.terminated=True
+                raise
 
     def setup_editor(self,editor):
         if self.live and self.model.managed:

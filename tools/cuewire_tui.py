@@ -18,6 +18,8 @@ Use:
 from __future__ import annotations
 
 import argparse
+import codecs
+import unicodedata
 from dataclasses import dataclass, field
 import math
 import re
@@ -530,8 +532,18 @@ def panel_lines(model: Model, name: str) -> list[str]:
     raise ValueError("Unknown panel")
 
 
+def safe_cell_char(ch:str)->str:
+    # Keep one terminal column per Canvas cell. Cyrillic and other
+    # ordinary narrow printable letters are preserved, never controls.
+    if not ch.isprintable() or unicodedata.category(ch).startswith("M") or unicodedata.east_asian_width(ch) in ("W","F"):
+        return "?"
+    return ch
+
+def terminal_text(value:object)->str:
+    return "".join(safe_cell_char(ch) for ch in str(value))
+
 def crop(s: str, width: int) -> str:
-    return s[:max(0,width)]
+    return terminal_text(s)[:max(0,width)]
 
 
 @dataclass
@@ -570,8 +582,7 @@ class Canvas:
     def write(self,x:int,y:int,value:str,fg=TEXT,bold=False,maxlen:int|None=None):
         length=self.width-x if maxlen is None else maxlen
         for i,char in enumerate(value[:max(0,length)]):
-            if ord(char)<32 or ord(char)==127:
-                char="?"
+            char=safe_cell_char(char)
             self.cell(x+i,y,char,fg,bold=bold)
 
     def rect(self,r:Rect,focused:bool=False,fill_alpha:float=.74):
@@ -723,7 +734,7 @@ def apply_key(model:Model,key:str)->None:
         if pos:model.command=model.command[:pos-1]+model.command[pos:]
     elif key=="CTRL_U":
         model.command="";model.command_tail=0
-    elif len(key)==1 and 32<=ord(key)<127 and len(model.command)<MAX_COMMAND:
+    elif len(key)==1 and key.isprintable() and len(model.command)<MAX_COMMAND:
         model.command=model.command[:pos]+key+model.command[pos:]
 
 
@@ -731,10 +742,12 @@ class KeyReader:
     """Small CSI parser; reads ONLY characters typed to this terminal."""
     def __init__(self):
         self.sequence=bytearray()
+        self.utf8=codecs.getincrementaldecoder("utf-8")(errors="replace")
     def feed(self, data:bytes)->list[str]:
         results=[]
         for byte in data:
             if byte in (3,4):
+                self.utf8.reset()
                 self.sequence.clear()
                 results.append("CTRL_C" if byte==3 else "CTRL_D")
                 continue
@@ -770,6 +783,8 @@ class KeyReader:
                 ):
                     results.append("ESC");self.sequence.clear()
                 continue
+            if byte<32 or byte==127:
+                self.utf8.reset()
             if byte==27:
                 self.sequence.append(byte)
             elif byte in (10,13):results.append("ENTER")
@@ -778,7 +793,9 @@ class KeyReader:
             elif byte==3:results.append("CTRL_C")
             elif byte==4:results.append("CTRL_D")
             elif byte==21:results.append("CTRL_U")
-            elif 32<=byte<=126:results.append(chr(byte))
+            elif byte>=32:
+                results.extend(ch for ch in self.utf8.decode(bytes((byte,)),final=False)
+                               if ch.isprintable() and ch!="\ufffd")
         return results
     def flush_esc(self)->list[str]:
         if bytes(self.sequence).startswith(b"\x1b[<"):

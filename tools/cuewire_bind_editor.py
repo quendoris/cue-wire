@@ -1,0 +1,295 @@
+"""Foreground binding browser: explicit directory reads and draft-only saves."""
+from __future__ import annotations
+import json
+import os
+from pathlib import Path
+import shlex
+import stat
+import cuewire_keymap as keys
+
+SCHEMA="cuewire-binding-groups-v2"
+PROFILE=keys.DIRECTORY/"cuewire-binding-groups-v2.json"
+LIMIT=512
+COLORS=((184,204,165),(166,193,220),(218,180,204),(221,199,153))
+LAYOUTS=("List","Table","Tiles","Large")
+MODES=("Name","Name reverse","Size","Date")
+
+
+def options(command):
+    args=shlex.split(command)
+    if not args or args[0]!="binds":raise ValueError("Expected binds")
+    folder=None;free=False;i=1
+    while i<len(args):
+        a=args[i];i+=1
+        if a=="--free" and not free:free=True
+        elif a in ("-d","--directory") and folder is None and i<len(args):
+            folder=args[i];i+=1
+        else:raise ValueError("binds [-d DIRECTORY] [--free]")
+    return folder,free
+
+
+def chord(value,free):
+    c=keys.parse_key(value)
+    if c.endswith(" x2"):raise ValueError("Use two successive keys instead of x2")
+    if not free and c not in keys.KEYS:raise ValueError("NumPad only; use binds --free for other chords")
+    return c
+
+
+def sequence(value,free,stop=False):
+    seq=tuple(chord(v.strip(),free) for v in value.split(","))
+    if len(seq)!=(1 if stop else 2):raise ValueError("Stop needs one chord; music needs two successive chords")
+    return seq
+
+
+def overlaps(a,b):
+    return a==b or (a.split(" + ")[-1]==b.split(" + ")[-1] and (a in keys.KEYS or b in keys.KEYS))
+
+
+def validate(groups,stop,free):
+    if not isinstance(free,bool) or not isinstance(groups,list) or len(groups)>100:
+        raise ValueError("Invalid group profile")
+    stop=sequence(stop,free,True)[0]
+    seen=[];files=set();out=[]
+    for g in groups:
+        if not isinstance(g,dict) or set(g)!={"gesture","tracks"}:raise ValueError("Invalid group")
+        if not isinstance(g["gesture"],list) or len(g["gesture"])!=2 or not all(isinstance(v,str) for v in g["gesture"]):
+            raise ValueError("Invalid gesture")
+        seq=sequence(",".join(g["gesture"]),free)
+        if any(overlaps(stop,c) for c in seq):raise ValueError("Gesture conflicts with immediate stop")
+        if any(all(overlaps(x,y) for x,y in zip(seq,p)) for p in seen):
+            raise ValueError("Gesture already assigned")
+        tracks=g["tracks"]
+        if not isinstance(tracks,list) or not 1<=len(tracks)<=LIMIT:raise ValueError("Invalid track group")
+        for p in tracks:
+            if not isinstance(p,str) or not Path(p).is_absolute() or Path(p).suffix.lower()!=".wav" or p in files:
+                raise ValueError("Invalid or multiply assigned WAV path")
+            files.add(p)
+        seen.append(seq);out.append({"gesture":list(seq),"tracks":list(tracks)})
+    if len(files)>LIMIT:raise ValueError("Too many assigned tracks")
+    return out,stop
+
+
+def save(groups,stop,free):
+    groups,stop=validate(groups,stop,free)
+    data=json.dumps(dict(schema=SCHEMA,groups=groups,stop=stop,free=free),ensure_ascii=True,indent=2)+"\n"
+    if len(data)>256*1024:raise ValueError("Draft too large")
+    keys.private_directory()
+    keys.atomic_private(PROFILE,data)
+
+
+def load():
+    keys.private_directory()
+    m=PROFILE.lstat()
+    if not stat.S_ISREG(m.st_mode) or m.st_uid!=os.getuid() or m.st_mode&0o777!=0o600 or m.st_size>256*1024:
+        raise ValueError("Unsafe draft profile")
+    d=json.loads(PROFILE.read_text(encoding="utf-8"))
+    if not isinstance(d,dict) or set(d)!={"schema","groups","stop","free"} or d["schema"]!=SCHEMA:
+        raise ValueError("Invalid draft schema")
+    g,s=validate(d["groups"],d["stop"],d["free"])
+    return g,s,d["free"]
+
+
+class Editor:
+    def __init__(self,folder=None,free=False):
+        self.folder=None;self.dirs=[];self.files=[];self.meta={}
+        self.groups=[];self.stop="KP_Decimal";self.free=free
+        self.selected=set();self.search="";self.layout=0;self.sort=0
+        self.offset=0;self.tree_offset=0;self.cursor=0;self.targets=[]
+        self.field=None;self.text="";self.pending=[];self.binding=False
+        self.message="Choose Directory or use binds -d PATH. No automatic scan."
+        self.dirty=False
+        if folder is not None:self.open(folder)
+
+    def open(self,folder):
+        p=Path(folder).expanduser()
+        if not p.is_absolute():raise ValueError("Use an absolute directory")
+        if p.is_symlink() or not p.is_dir():raise ValueError("Choose an existing non-symlink directory")
+        dirs=[];files=[];meta={}
+        with os.scandir(p) as it:
+            for i,e in enumerate(it,1):
+                if i>LIMIT:raise ValueError("Directory exceeds 512 entries")
+                if e.is_dir(follow_symlinks=False):dirs.append(Path(e.path))
+                elif e.name.lower().endswith(".wav") and e.is_file(follow_symlinks=False):
+                    f=Path(e.path);st=e.stat(follow_symlinks=False)
+                    files.append(f);meta[f]=(st.st_size,st.st_mtime_ns)
+        self.folder=p;self.dirs=sorted(dirs,key=lambda x:x.name.casefold())
+        self.files=files;self.meta=meta;self.selected.clear()
+        self.offset=self.tree_offset=self.cursor=0
+        self.message=f"{len(files)} WAV files; nothing played"
+
+    def items(self):
+        order=sorted(self.files,key=lambda p:(p.name.casefold(),p.name))
+        if self.sort==1:order.reverse()
+        elif self.sort in (2,3):order.sort(key=lambda p:self.meta[p][self.sort-2],reverse=True)
+        groups={Path(p):i for i,g in enumerate(self.groups) for p in g["tracks"]}
+        out=[];used=set()
+        for p in order:
+            if self.search.casefold() not in p.name.casefold():continue
+            i=groups.get(p)
+            if i is None:out.append(((p,),None))
+            elif i not in used:
+                used.add(i);out.append((tuple(Path(v) for v in self.groups[i]["tracks"]),i))
+        return out
+
+    def select(self,tracks):
+        tracks=set(tracks)
+        if tracks<=self.selected:self.selected-=tracks
+        else:self.selected|=tracks
+
+    def assign(self,seq):
+        if not self.selected:raise ValueError("Select at least one track")
+        selected={str(p) for p in self.selected}
+        remaining=[]
+        for g in self.groups:
+            old=set(g["tracks"])
+            if old & selected and not old<=selected:raise ValueError("Select whole existing group before replacing")
+            if not old<=selected:remaining.append(g)
+        remaining.append({"gesture":list(seq),"tracks":sorted(selected)})
+        self.groups,self.stop=validate(remaining,self.stop,self.free)
+        self.selected.clear();self.binding=False;self.pending=[];self.dirty=True
+        self.message="Group staged; Save draft does not activate hotkeys"
+
+    def action(self,name):
+        if name=="directory":self.field="directory";self.text=str(self.folder or "")
+        elif name=="search":self.field="search";self.text=self.search
+        elif name=="layout":self.layout=(self.layout+1)%len(LAYOUTS);self.offset=0
+        elif name=="sort":self.sort=(self.sort+1)%len(MODES);self.offset=0
+        elif name=="assign":
+            if not self.selected:raise ValueError("Select tracks first")
+            self.binding=True;self.pending=[]
+            self.message="Choose two NumPad keys below, or type the two digits"
+        elif name=="chord":
+            if not self.free:raise ValueError("Use binds --free for expanded chords")
+            self.field="gesture";self.text=""
+        elif name=="stop":self.field="stop";self.text=self.stop
+        elif name=="save":save(self.groups,self.stop,self.free);self.dirty=False;self.message="Draft saved; not active"
+        elif name=="load":
+            if self.dirty:raise ValueError("Save or discard changes first")
+            g,s,f=load()
+            if f and not self.free:raise ValueError("Open binds --free before loading free draft")
+            self.groups,self.stop=g,s;self.selected.clear();self.message="Draft loaded; not active"
+        elif name=="unbind":
+            selected={str(p) for p in self.selected}
+            new=[g for g in self.groups if not set(g["tracks"])<=selected]
+            if new!=self.groups:self.groups=new;self.dirty=True
+            self.selected.clear()
+        elif name=="clear":self.selected.clear()
+
+    def keypad(self,n):
+        if not self.binding:raise ValueError("Choose Assign first")
+        self.pending.append("KP_"+n)
+        if len(self.pending)==2:
+            seq=self.pending;self.pending=[]
+            self.assign(seq)
+
+    def handle(self,key):
+        """True closes the modal; only terminal-local input is consumed."""
+        try:
+            if self.field:
+                if key=="ESC":self.field=None;return False
+                if key=="BACKSPACE":self.text=self.text[:-1]
+                elif key=="CTRL_U":self.text=""
+                elif key=="ENTER":
+                    field=self.field;value=self.text;self.field=None
+                    if field=="directory":self.open(value)
+                    elif field=="search":self.search=value;self.offset=self.cursor=0
+                    elif field=="gesture":self.assign(sequence(value,self.free))
+                    elif field=="stop":
+                        self.groups,self.stop=validate(self.groups,value,self.free);self.dirty=True
+                elif len(key)==1 and key.isprintable() and len(self.text)<4096:self.text+=key
+                return False
+            if key=="ESC":
+                if self.binding:self.binding=False;self.pending=[];return False
+                if self.dirty:
+                    self.message="Unsaved changes. Save or press q to discard."
+                    return False
+                return True
+            if key=="q":return True
+            if key.startswith("MOUSE:"):
+                _,button,x,y=key.split(":");x=int(x);y=int(y);button=int(button)
+                if button in (64,65):
+                    if x<getattr(self,"tree_right",0):self.tree_offset=max(0,self.tree_offset+(-1 if button==64 else 1))
+                    else:self.offset=max(0,self.offset+(-2 if button==64 else 2))
+                    return False
+                if button&3: return False
+                for rect,kind,value in reversed(self.targets):
+                    if rect.contains(x,y):
+                        if kind=="action":self.action(value)
+                        elif kind=="dir":self.open(str(value))
+                        elif kind=="track":self.select(value)
+                        elif kind=="key":self.keypad(value)
+                        break
+                return False
+            if self.binding and len(key)==1 and key in "0123456789":
+                self.keypad(key);return False
+            if key in ("UP","DOWN","LEFT","RIGHT"):
+                items=self.items()
+                step={"UP":-2,"DOWN":2,"LEFT":-1,"RIGHT":1}[key]
+                self.cursor=max(0,min(max(0,len(items)-1),self.cursor+step))
+                self.offset=min(self.offset,self.cursor)
+                if self.cursor>=self.offset+getattr(self,"capacity",2):self.offset=self.cursor-getattr(self,"capacity",2)+1
+            elif key in ("ENTER"," ") and self.items():self.select(self.items()[self.cursor][0])
+            elif key in ("a","s","d","/"):
+                self.action({"a":"assign","s":"save","d":"directory","/":"search"}[key])
+        except (OSError,ValueError,RuntimeError) as e:self.message=str(e)[:160]
+        return False
+
+
+def paint(e,canvas):
+    import cuewire_tui as ui
+    from cuewire_workspace import display
+    w,h=canvas.width,canvas.height
+    e.targets=[]
+    if w<72 or h<20:
+        canvas.write(2,2,"Binding browser needs 72x20; Esc closes",ui.WARN);return
+    bg=(26,43,47)
+    for y in range(1,h-1):
+        for x in range(1,w-1):canvas.cell(x,y," ",bg=bg)
+    canvas.rect(ui.Rect(1,1,w-2,h-2),True,fill_alpha=1.)
+    canvas.write(3,1," BINDINGS / MUSIC OBJECTS - DRAFT ",ui.SITE_ACCENT,True)
+    def target(x,y,ww,hh,label,kind,value,color=ui.MUTED,fill=False):
+        if ww<=0 or hh<=0:return
+        rect=ui.Rect(x,y,ww,hh)
+        if fill:
+            for yy in range(y,y+hh):
+                for xx in range(x,x+ww):canvas.cell(xx,yy," ",bg=ui.blend(bg,color,.19))
+        canvas.write(x,y,display(label),color,True,maxlen=ww)
+        e.targets.append((rect,kind,value))
+    x=3
+    for label,a in (("["+LAYOUTS[e.layout]+"]","layout"),("[Sort: "+MODES[e.sort]+"]","sort"),("[Search]","search"),("[Load draft]","load")):
+        target(x,3,len(label),1,label,"action",a);x+=len(label)+2
+    target(3,5,w-6,1,"Directory: "+str(e.folder or "(choose path)"),"action","directory",ui.TEXT)
+    left=max(18,min(32,w//4));e.tree_right=left+4
+    canvas.write(3,7,"FOLDERS",ui.SITE_ACCENT,True)
+    canvas.write(left+5,7,"TRACKS / "+str(len(e.selected))+" selected"+(" / filter: "+display(e.search) if e.search else ""),ui.SITE_ACCENT,True,maxlen=w-left-8)
+    bottom=h-7;rows=max(1,bottom-8)
+    dirs=([e.folder.parent] if e.folder is not None and e.folder.parent!=e.folder else [])+e.dirs
+    e.tree_offset=min(e.tree_offset,max(0,len(dirs)-rows))
+    for i,p in enumerate(dirs[e.tree_offset:e.tree_offset+rows]):
+        target(3,8+i,left,1,(".. / " if p==getattr(e.folder,"parent",None) else "|- ")+p.name,"dir",p)
+    items=e.items()
+    cols=1 if e.layout==1 else 2 if e.layout in (0,3) else 3
+    stride=1 if e.layout in (0,1) else 2 if e.layout==2 else 3
+    cw=max(1,(w-left-8)//cols);capacity=max(1,rows//stride)*cols;e.capacity=capacity
+    e.offset=min(e.offset,max(0,len(items)-capacity));e.cursor=min(e.cursor,max(0,len(items)-1))
+    for j,(tracks,i) in enumerate(items[e.offset:e.offset+capacity]):
+        xx=left+5+(j%cols)*cw;yy=8+(j//cols)*stride
+        selected=set(tracks)<=e.selected
+        label=("> " if j+e.offset==e.cursor else "  ")+("[x] " if selected else "[ ] ")+tracks[0].name
+        if i is not None:label+=" +"+str(len(tracks)-1) if len(tracks)>1 else ""
+        suffix=(" / "+",".join(v.replace("KP_","") for v in e.groups[i]["gesture"])) if i is not None else ""
+        color=COLORS[i%len(COLORS)] if i is not None else ui.TEXT
+        target(xx,yy,cw-1,stride,label[:max(0,cw-2-len(suffix))]+suffix,"track",tracks,color,selected or i is not None)
+        if stride>1 and len(tracks)>1:canvas.write(xx,yy+1,f"Random group: {len(tracks)} tracks",color,maxlen=cw-1)
+        elif e.layout==1 and i is None:canvas.write(w-18,yy,str(e.meta.get(tracks[0],(0,0))[0])+" B",ui.MUTED,maxlen=15)
+    x=3
+    for label,a in (("[Assign]","assign"),("[Unbind]","unbind"),("[Clear]","clear"),("[Stop key]","stop"),("[Save draft]","save")):
+        target(x,h-6,len(label),1,label,"action",a,ui.SITE_ACCENT);x+=len(label)+1
+    if e.free:target(x,h-6,7,1,"[Chord]","action","chord",ui.SITE_ACCENT)
+    x=3
+    for n in "7894561230":
+        target(x,h-4,3,1,"["+n+"]","key",n,ui.SITE_ACCENT if e.binding else ui.MUTED);x+=4
+    canvas.write(x+1,h-4,"Stop: "+e.stop,ui.MUTED,maxlen=w-x-3)
+    canvas.write(3,h-3,display(e.message),ui.MUTED,maxlen=w-6)
+    label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending) if e.binding else "Click tracks / Space select / a assign / s save / Esc close")
+    canvas.write(3,h-2,display(label),ui.SITE_ACCENT,maxlen=w-6)

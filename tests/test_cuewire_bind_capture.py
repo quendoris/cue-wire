@@ -124,6 +124,46 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(session.parse_cues(prepared),prepared)
             with self.assertRaises(session.SessionError):session.parse_cues([f"512={folder/'B.wav'}"])
 
+    def test_live_prepare_queue_only_publishes_acknowledged_tracks(self):
+        m=ui.LiveModel(managed=True)
+        work=w.Workspace(m,("0=/music/existing.wav",))
+        p=Path("/music/Музыка.wav");q=Path("/music/Я.wav")
+        with patch.object(protocol,"request",side_effect=["OK preparing 1","OK preparing 1","OK prepared 1","OK preparing 2","OK prepared 2"]) as req:
+            with self.assertRaisesRegex(ValueError,"Preparing 2"):
+                work.request_preparation([q,p])
+            self.assertEqual(work.running_cues,{0:Path("/music/existing.wav")})
+            self.assertFalse(work.poll_preparation(1.0))
+            self.assertTrue(work.poll_preparation(1.3))
+            self.assertEqual(work.running_cues[1],p)
+            self.assertTrue(work.poll_preparation(1.6))
+            self.assertEqual(work.running_cues[2],q)
+            self.assertIsNone(work.prepare_current)
+            self.assertFalse(work.prepare_queue)
+            self.assertEqual(req.call_args_list[0].args[0],f"prepare-track 1 {str(p).encode('utf-8').hex()}")
+            self.assertEqual(req.call_args_list[3].args[0],f"prepare-track 2 {str(q).encode('utf-8').hex()}")
+
+    def test_failed_prepare_clears_queue_without_publishing(self):
+        m=ui.LiveModel(managed=True);work=w.Workspace(m,("511=/music/existing.wav",))
+        with patch.object(protocol,"request",side_effect=["OK preparing 0","ERROR prepare 0: invalid WAV"]):
+            with self.assertRaises(ValueError):work.request_preparation(["/music/a.wav","/music/b.wav"])
+            self.assertTrue(work.poll_preparation(1.0))
+        self.assertEqual(work.running_cues,{511:Path("/music/existing.wav")})
+        self.assertFalse(work.prepare_queue)
+        self.assertIsNone(work.prepare_current)
+        self.assertFalse(m.terminated)
+
+    def test_free_function_key_and_prepare_protocol(self):
+        reader=ui.KeyReader()
+        self.assertEqual(reader.feed(b"\x1bOP\x1b[19~"),["F1","F8"])
+        ed=e.Editor(free=True,allow_io=False)
+        ed.select((Path("/music/a.wav"),))
+        ed.handle("F8");ed.handle("ENTER")
+        self.assertEqual(ed.groups[0]["gesture"],["F8"])
+        cmd="prepare-track 511 "+"/music/Музыка.wav".encode("utf-8").hex()
+        self.assertEqual(protocol.operator_command(cmd),("remote",cmd))
+        for bad in ("prepare-track 512 2f", "prepare-track 0 1", "prepare-track 0 2f;quit"):
+            with self.assertRaises(protocol.ConsoleError):protocol.operator_command(bad)
+
     def test_arrows_and_command_caret(self):
         reader=ui.KeyReader()
         self.assertEqual(reader.feed(b"\x1bOA\x1bOB\x1bOC\x1bOD"),["UP","DOWN","RIGHT","LEFT"])

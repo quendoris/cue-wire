@@ -121,6 +121,7 @@ class Editor:
         self.allow_io=allow_io;self.loaded=False
         self.activate=None
         self.active_groups=[]
+        self.replace_pending=False
         self.folder=None;self.dirs=[];self.files=[];self.meta={}
         self.keypad_present=keypad_present() if allow_io else None
         free=free or self.keypad_present is False
@@ -201,6 +202,7 @@ class Editor:
             self.activate(groups,stop)
             self.active_groups=list(groups)
         self.groups,self.stop=groups,stop
+        self.replace_pending=False
         self.dirty=True
         self.message="Active / unsaved" if self.activate is not None else "Draft staged; not active"
         if self.activate is not None and self.allow_io:
@@ -212,14 +214,14 @@ class Editor:
     def persist(self,replace=False):
         if not self.allow_io:raise ValueError("Demo: no profile writes")
         if not replace and not self.loaded and (PROFILE.exists() or PROFILE.is_symlink()):
-            raise ValueError("Existing profile: binds save --replace to replace explicitly")
+            raise ValueError("Existing profile: Save, then Replace saved, or binds save --replace")
         # Never replace an unsafe path even on explicit replace.
         if PROFILE.exists() or PROFILE.is_symlink():
             m=PROFILE.lstat()
             if not stat.S_ISREG(m.st_mode) or m.st_uid!=os.getuid() or m.st_mode&0o777!=0o600:
                 raise ValueError("Unsafe existing profile")
         save(self.groups,self.stop,self.free)
-        self.loaded=True;self.dirty=False
+        self.loaded=True;self.dirty=False;self.replace_pending=False
         self.message="Active / saved" if self.groups==self.active_groups else "Draft saved; not active"
 
     def confirm(self):
@@ -247,14 +249,19 @@ class Editor:
             if not self.free:raise ValueError("Use binds --free for expanded chords")
             self.field="gesture";self.text=""
         elif name=="stop":self.field="stop";self.text=self.stop
-        elif name in ("save","save-replace"):self.persist(replace=name=="save-replace")
+        elif name in ("save","save-replace"):
+            try:self.persist(replace=name=="save-replace")
+            except ValueError:
+                if name=="save" and not self.loaded and PROFILE.exists() and not PROFILE.is_symlink():
+                    self.replace_pending=True
+                    self.message="Existing profile: Replace saved explicitly, or keep it unchanged"
+                else:raise
         elif name=="load":
             if not self.allow_io:raise ValueError("Demo: no profile reads")
             if self.dirty:raise ValueError("Save or discard changes first")
             g,s,f=load()
-            if f and not self.free:raise ValueError("Open binds --free before loading free draft")
             if self.activate is not None:self.activate(g,s)
-            self.groups,self.stop=g,s;self.free=f or self.free;self.loaded=True
+            self.groups,self.stop=g,s;self.free=f or self.free;self.loaded=True;self.replace_pending=False
             self.active_groups=list(g) if self.activate is not None else []
             self.selected.clear();self.binding=False;self.pending=[]
             self.message="Saved bindings restored" if self.activate is not None else "Draft loaded; not active"
@@ -391,7 +398,8 @@ def paint(e,canvas):
             target(x,h-4,8,1,"[Unbind]","action","unbind",ui.MUTED);x+=10
         if e.free:target(x,h-4,7,1,"[Chord]","action","chord",ui.SITE_ACCENT);x+=9
     elif e.dirty:
-        target(x,h-4,6,1,"[Save]","action","save",ui.SITE_ACCENT);x+=8
+        label,action=("[Replace saved]","save-replace") if e.replace_pending else ("[Save]","save")
+        target(x,h-4,len(label),1,label,"action",action,ui.SITE_ACCENT);x+=len(label)+2
     else:
         target(x,h-4,6,1,"[Load]","action","load",ui.MUTED);x+=8
     canvas.write(x,h-4,"Stop: "+e.stop,ui.MUTED,maxlen=w-x-2)

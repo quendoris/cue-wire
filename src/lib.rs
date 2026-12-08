@@ -39,7 +39,7 @@ pub struct Config {
 pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), RunPcmNormalized(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u16), Toggle(u16), Tap(u16), Hotkey(u16,bool,String), Capture(bool), CapturePoll, GroupMap(Vec<(Vec<String>,Vec<u16>)>), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u16>) }
+pub enum Control { Play(u16), Toggle(u16), Tap(u16), Hotkey(u16,bool,String), Capture(bool), CapturePoll, PrepareTrack(u16,PathBuf), PreparePoll, GroupMap(Vec<(Vec<String>,Vec<u16>)>), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u16>) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -85,6 +85,20 @@ pub fn parse_group_map(raw:&str)->Result<Vec<(Vec<String>,Vec<u16>)>,String>{
     Ok(out)
 }
 
+pub fn decode_prepare_path(hex:&str)->Result<PathBuf,String>{
+    if hex.is_empty() || hex.len()>8192 || hex.len()%2!=0 || !hex.bytes().all(|b|b.is_ascii_hexdigit()){
+        return Err("invalid prepared path encoding".into());
+    }
+    let bytes=(0..hex.len()).step_by(2).map(|i|u8::from_str_radix(&hex[i..i+2],16))
+        .collect::<Result<Vec<_>,_>>().map_err(|_|"invalid path hex")?;
+    let path=PathBuf::from(String::from_utf8(bytes).map_err(|_|"path must be UTF-8")?);
+    if !path.is_absolute() || path.to_str().is_some_and(|s|s.contains('\0')) ||
+        !path.extension().and_then(|x|x.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("wav")){
+        return Err("prepare requires an absolute WAV path".into());
+    }
+    Ok(path)
+}
+
 pub fn parse_control(parts:&[String])->Result<Control,String> {
     match parts {
         [s] if s=="normalization"=>Ok(Control::Normalization(None)),
@@ -102,6 +116,12 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
             Ok(Control::Gain(n.clone(),value))
         },
         [s,v] if s=="group-map"=>Ok(Control::GroupMap(parse_group_map(v)?)),
+        [s] if s=="prepare-poll"=>Ok(Control::PreparePoll),
+        [s,id,hex] if s=="prepare-track"=>{
+            let n=id.parse::<u16>().map_err(|_|"invalid prepare track ID")?;
+            if usize::from(n)>=MAX_TRACKS || n.to_string()!=*id{return Err("invalid prepare track ID".into());}
+            Ok(Control::PrepareTrack(n,decode_prepare_path(hex)?))
+        },
         [s] if s=="capture-poll"=>Ok(Control::CapturePoll),
         [s,v] if s=="capture" && (v=="on" || v=="off")=>Ok(Control::Capture(v=="on")),
         [s,n,mode,chord] if s=="hotkey"=>{
@@ -248,6 +268,16 @@ mod tests{
         }
     }
 
+    #[test] fn prepare_path_protocol_is_bounded_and_unicode_safe(){
+        let path="/data/Музыка/Песня.WAV";
+        let hex=path.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>();
+        assert_eq!(decode_prepare_path(&hex).unwrap(),PathBuf::from(path));
+        assert_eq!(parse_control(&["prepare-track".into(),"511".into(),hex.clone()]).unwrap(),Control::PrepareTrack(511,PathBuf::from(path)));
+        assert!(parse_control(&["prepare-track".into(),"512".into(),hex]).is_err());
+        for bad in ["","ff","2f00","612e776176","2f782e6d7033","abc","../../x.wav"]{
+            assert!(decode_prepare_path(bad).is_err(),"{bad}");
+        }
+    }
     #[test] fn group_track_ids_are_decimal_and_bounded(){
         assert_eq!(parse_group_map("KP_1=0,10,511").unwrap(),vec![(vec!["KP_1".to_string()],vec![0,10,511])]);
         for invalid in ["KP_1=512","KP_1=01","KP_1=1,1","KP_1=0,","KP_1=10|KP_2=10"]{

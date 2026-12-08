@@ -34,9 +34,9 @@ def own_nodes(rows,physical,owned_pids):
     mic=one(physical,"Audio/Source")
     if src is None or cap is None or mic is None:return False
     try:
-        c=int(props(src)["client.id"])
-        if c!=int(props(cap)["client.id"]):return False
-        if int(clients[c]["pipewire.sec.pid"]) not in owned_pids:return False
+        for node in (src,cap):
+            c=int(props(node)["client.id"])
+            if int(clients[c]["pipewire.sec.pid"]) not in owned_pids:return False
         if props(src).get("node.virtual") not in (True,1,"true"):return False
         incoming={r["info"]["output-node-id"] for r in rows
                   if r.get("type")=="PipeWire:Interface:Link"
@@ -88,13 +88,14 @@ def launch(mic,python,bridge):
         else:raise RuntimeError("F graph did not acquire exact physical input")
         yield child
     finally:
-        if child is not None:
-            if child.poll() is None:
-                child.terminate()
-                try:child.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    child.kill();child.wait(timeout=2)
-            os.lseek(fd,0,os.SEEK_SET)
-            # Aggregate diagnostics only, no PCM or input event logs.
-            print(os.read(fd,16384).decode("utf-8","replace"),flush=True)
-        os.close(fd)
+        try:
+            if child is not None:
+                if child.poll() is None:
+                    child.terminate()
+                    try:child.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        child.kill();child.wait(timeout=2)
+                os.lseek(fd,0,os.SEEK_SET)
+                # Aggregate diagnostics only, no PCM or input event logs.
+                print(os.read(fd,16384).decode("utf-8","replace"),flush=True)
+        finally:os.close(fd)

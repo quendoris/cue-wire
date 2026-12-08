@@ -15,6 +15,31 @@ LAYOUTS=("List","Table","Tiles","Large")
 MODES=("Name","Name reverse","Size","Date")
 
 
+def keypad_present():
+    """Read capabilities only, never open event devices. None = unknown."""
+    seen=False
+    try:
+        for path in Path("/sys/class/input").glob("event*/device/capabilities/key"):
+            try:
+                words=path.read_text().split()
+                if not words or len(words)>128:continue
+                # Linux bitmap uses native unsigned long words, high first.
+                bits=8*__import__("struct").calcsize("L")
+                mask=0
+                for word in words:
+                    n=int(word,16)
+                    if n>=1<<bits:raise ValueError("bad bitmap")
+                    mask=(mask<<bits)|n
+            except (OSError,ValueError):continue
+            # Ordinary keyboard evidence: Enter and several alphabet keys.
+            if all(mask&(1<<k) for k in (28,30,31,32,33)):
+                seen=True
+                if all(mask&(1<<k) for k in (82,79,80,81,75,76,77,71,72,73)):
+                    return True
+    except OSError:return None
+    return False if seen else None
+
+
 def options(command):
     args=shlex.split(command)
     if not args or args[0]!="binds":raise ValueError("Expected binds")
@@ -93,6 +118,8 @@ class Editor:
     def __init__(self,folder=None,free=False,*,allow_io=True):
         self.allow_io=allow_io;self.loaded=False
         self.folder=None;self.dirs=[];self.files=[];self.meta={}
+        self.keypad_present=keypad_present() if allow_io else None
+        free=free or self.keypad_present is False
         self.groups=[];self.stop="KP_Decimal";self.free=free
         self.selected=set();self.search="";self.layout=0;self.sort=0
         self.offset=0;self.tree_offset=0;self.cursor=0;self.targets=[]
@@ -117,6 +144,7 @@ class Editor:
         self.folder=p;self.dirs=sorted(dirs,key=lambda x:x.name.casefold())
         self.files=files;self.meta=meta;self.selected.clear()
         self.offset=self.tree_offset=self.cursor=0
+        self.binding=False;self.pending=[]
         self.message=f"{len(files)} WAV files; nothing played"
 
     def items(self):
@@ -137,6 +165,17 @@ class Editor:
         tracks=set(tracks)
         if tracks<=self.selected:self.selected-=tracks
         else:self.selected|=tracks
+        self.pending=[];self.binding=bool(self.selected)
+        self.message="Selected: press two registered keys or click keypad" if self.binding else "Playback mode"
+
+    def captured(self,ch):
+        if not self.binding or not self.selected:return
+        c=chord(ch,self.free)
+        if c==self.stop:raise ValueError("Stop is protected")
+        self.pending.append(c)
+        if len(self.pending)==2:
+            seq=self.pending;self.pending=[]
+            self.assign(seq)
 
     def assign(self,seq):
         if not self.selected:raise ValueError("Select at least one track")
@@ -154,12 +193,16 @@ class Editor:
     def action(self,name):
         if name=="directory":self.field="directory";self.text=str(self.folder or "")
         elif name=="search":self.field="search";self.text=self.search
+        elif name=="free":
+            new=not self.free
+            validate(self.groups,self.stop,new)
+            self.free=new;self.dirty=True;self.pending=[]
         elif name=="layout":self.layout=(self.layout+1)%len(LAYOUTS);self.offset=0
         elif name=="sort":self.sort=(self.sort+1)%len(MODES);self.offset=0
         elif name=="assign":
             if not self.selected:raise ValueError("Select tracks first")
             self.binding=True;self.pending=[]
-            self.message="Click two NumPad keys below; global shortcuts stay unchanged"
+            self.message="Press two registered keys or click keypad"
         elif name=="chord":
             if not self.free:raise ValueError("Use binds --free for expanded chords")
             self.field="gesture";self.text=""
@@ -175,20 +218,17 @@ class Editor:
             if self.dirty:raise ValueError("Save or discard changes first")
             g,s,f=load()
             if f and not self.free:raise ValueError("Open binds --free before loading free draft")
-            self.groups,self.stop=g,s;self.loaded=True;self.selected.clear();self.message="Draft loaded; not active"
+            self.groups,self.stop=g,s;self.loaded=True;self.selected.clear();self.binding=False;self.pending=[];self.message="Draft loaded; not active"
         elif name=="unbind":
             selected={str(p) for p in self.selected}
             new=[g for g in self.groups if not set(g["tracks"])<=selected]
             if new!=self.groups:self.groups=new;self.dirty=True
-            self.selected.clear()
-        elif name=="clear":self.selected.clear()
+            self.selected.clear();self.binding=False;self.pending=[]
+        elif name=="clear":self.selected.clear();self.binding=False;self.pending=[]
 
     def keypad(self,n):
         if not self.binding:raise ValueError("Choose Assign first")
-        self.pending.append("KP_"+n)
-        if len(self.pending)==2:
-            seq=self.pending;self.pending=[]
-            self.assign(seq)
+        self.captured("KP_"+n)
 
     def handle(self,key):
         """True leaves the editor tab; only terminal-local input is consumed."""
@@ -207,7 +247,7 @@ class Editor:
                 elif len(key)==1 and key.isprintable() and len(self.text)<4096:self.text+=key
                 return False
             if key=="ESC":
-                if self.binding:self.binding=False;self.pending=[];return False
+                if self.binding:self.selected.clear();self.binding=False;self.pending=[];return False
                 if self.dirty:
                     self.message="Unsaved changes. Save or press q to discard."
                     return False
@@ -229,7 +269,7 @@ class Editor:
                         break
                 return False
             if self.binding and len(key)==1 and key in "0123456789":
-                self.message="Use on-screen keypad for drafts; global shortcuts are still live"
+                self.message="Use physical registered NumPad or on-screen keypad"
                 return False
             if key in ("UP","DOWN","LEFT","RIGHT"):
                 items=self.items()
@@ -257,6 +297,7 @@ def paint(e,canvas):
         for x in range(1,w-1):canvas.cell(x,y," ",bg=bg)
     canvas.rect(ui.Rect(1,1,w-2,h-2),True,fill_alpha=1.)
     canvas.write(3,1," BINDINGS / MUSIC OBJECTS - DRAFT ",ui.SITE_ACCENT,True)
+    canvas.write(max(3,w-22),1,"ASSIGN" if e.binding else "PLAYBACK",ui.SITE_ACCENT,True)
     def target(x,y,ww,hh,label,kind,value,color=ui.MUTED,fill=False):
         ww=min(ww,w-1-x);hh=min(hh,h-1-y)
         if x<1 or y<1 or ww<=0 or hh<=0:return
@@ -297,7 +338,8 @@ def paint(e,canvas):
     x=3
     for label,a in (("[Assign]","assign"),("[Unbind]","unbind"),("[Clear]","clear"),("[Stop key]","stop"),("[Save draft]","save")):
         target(x,h-6,len(label),1,label,"action",a,ui.SITE_ACCENT);x+=len(label)+1
-    if e.free:target(x,h-6,7,1,"[Chord]","action","chord",ui.SITE_ACCENT)
+    target(x,h-6,6,1,"[free]","action","free",(105,162,244) if e.free else ui.MUTED,e.free)
+    if e.free:target(x+7,h-6,7,1,"[Chord]","action","chord",ui.SITE_ACCENT)
     x=3
     for n in "7894561230":
         target(x,h-4,3,1,"["+n+"]","key",n,ui.SITE_ACCENT if e.binding else ui.MUTED);x+=4

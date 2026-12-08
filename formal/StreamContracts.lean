@@ -256,11 +256,11 @@ inductive Step : State → Option Publication → State → Prop where
 theorem step_preserves {s t : State} {e : Option Publication}
     (hstep : Step s e t) (h : Valid s) : Valid t := by
   cases hstep with
-  | captured s n _ hr hl hm => exact capture_valid s n h hr hl hm
-  | returned s _ n _ _ _ hn _ => exact return_valid s n h hn
-  | wet s hw => exact renderWet_valid s h hw
-  | dry s hw hr => exact renderDry_valid s h hw hr
-  | startup _ => exact h
+  | captured n _ hr hl hm => exact capture_valid _ n h hr hl hm
+  | returned _ n _ _ _ hn _ => exact return_valid _ n h hn
+  | wet hw => exact renderWet_valid _ h hw
+  | dry hw hr => exact renderDry_valid _ h hw hr
+  | startup => exact h
 
 theorem step_silent_out {s t : State} (h : Step s none t) :
     t.rawOut = s.rawOut := by
@@ -274,8 +274,8 @@ theorem step_raw_ready {s t : State} {e : Publication}
     (hstep : Step s (some e) t) (h : Valid s) :
     e.coordinate < s.rawIn := by
   cases hstep with
-  | wet _ hw => exact Nat.le_trans hw h.wetOrder
-  | dry _ _ hr => exact hr
+  | wet hw => exact Nat.le_trans hw h.wetOrder
+  | dry _ hr => exact hr
 
 def aligned (e : Publication) : Prop :=
   match e.wetCoordinate with
@@ -285,21 +285,21 @@ def aligned (e : Publication) : Prop :=
 theorem step_aligned {s t : State} {e : Publication}
     (hstep : Step s (some e) t) (h : Valid s) : aligned e := by
   cases hstep with
-  | wet s hw => exact wet_ready_cursor s h hw
-  | dry _ _ _ => exact True.intro
+  | wet hw => exact wet_ready_cursor _ h hw
+  | dry _ _ => exact True.intro
 
 theorem step_wet_available {s t : State} {e : Publication} {w : Nat}
     (hstep : Step s (some e) t) (h : Valid s)
     (hw : e.wetCoordinate = some w) : w = e.coordinate ∧ w < s.wetIn := by
   cases hstep with
-  | wet s hr =>
-    change some s.wetOut = some w at hw
+  | wet hr =>
+    change some _ = some w at hw
     cases hw
-    have heq := wet_ready_cursor s h hr
+    have heq := wet_ready_cursor _ h hr
     refine ⟨heq, ?_⟩
     rw [heq]
     exact hr
-  | dry _ _ _ => contradiction
+  | dry _ _ => contradiction
 
 -- Monotonicity of all four absolute cursors, independently of trace length.
 def advances (s t : State) : Prop :=
@@ -317,15 +317,15 @@ theorem advances_trans (s t u : State)
 theorem step_advances {s t : State} {e : Option Publication}
     (hstep : Step s e t) (h : Valid s) : advances s t := by
   cases hstep with
-  | captured _ _ _ _ _ _ =>
+  | captured _ _ _ _ _ =>
     exact ⟨Nat.le_add_right _ _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _⟩
-  | returned s _ n _ _ _ _ _ =>
-    exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_add_right _ _, return_end_mono s n h⟩
-  | wet _ _ =>
+  | returned _ n _ _ _ _ _ =>
+    exact ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_add_right _ _, return_end_mono _ n h⟩
+  | wet _ =>
     exact ⟨Nat.le_refl _, Nat.le_add_right _ _, Nat.le_refl _, Nat.le_add_right _ _⟩
-  | dry _ _ _ =>
+  | dry _ _ =>
     exact ⟨Nat.le_refl _, Nat.le_add_right _ _, Nat.le_refl _, Nat.le_refl _⟩
-  | startup s => exact advances_refl s
+  | startup => exact advances_refl _
 
 inductive Run : State → List Publication → State → Prop where
   | nil (s : State) : Run s [] s

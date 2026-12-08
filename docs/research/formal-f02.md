@@ -67,3 +67,21 @@ C operations against an independent coordinate oracle. Further obligations:
 startup limits, uint64 intermediate expressions, gain/availability
 compatibility, byte packet framing and fault termination. No scheduler,
 audio quality, or physical delivery guarantee follows from F02.1.
+
+## F02.1 operator run and F02.1a repair
+
+On Lean 4.36.0 at `7051ce843e7fc0c5356464d5d02a62920d8901ca` the operator's pasted strict-check output
+confirmed F01 30/30 empty dependency sets. For F02, 30/39 printed sets
+were empty; 9 contained only sorryAx, with no propext, Quot.sound or
+Classical.choice reported. The five directly failing proofs were
+step_preserves, step_raw_ready, step_aligned, step_wet_available and
+step_advances. The four downstream failures were run_preserves,
+run_advances, run_aligned and run_from_empty. Lean reported too many
+constructor alternative variables because the source state index is
+already determined in cases on Step. This is an elaboration failure,
+not an established counterexample to the mathematical statements.
+The repair removes the redundant pattern names, infers the state from
+its validity proof, and retains all definitions, guards, 39 theorem
+statements and strict gate unchanged. Recheck on the operator toolchain
+is pending. This evidence is from the supplied text log, not a new
+independent kernel execution.

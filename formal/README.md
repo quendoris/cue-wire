@@ -96,4 +96,11 @@ F01 remains 30/30. See the evidence in the F02 document.
 constructive modulo decomposition, slot and byte interval uniqueness,
 pointwise sample storage, batch append and discard preservation, and
 read correctness connected to F02.1. See [ring scope](../docs/research/formal-f02-ring.md).
-All three modules are included in the strict gate. Kernel run pending.
+All 23 accepted on the operator toolchain, with empty axiom sets.
+
+## F02.3 — bounded final composition
+
+[FinalContracts.lean](FinalContracts.lean) contains 18 candidates linking
+ring payloads, coordinates, wet availability, taper gain and output PCM.
+See [scope and stopping criteria](../docs/research/formal-f02-final.md).
+All four modules use the strict gate. New module pending kernel verification.

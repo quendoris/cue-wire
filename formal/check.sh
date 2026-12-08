@@ -32,4 +32,6 @@ check_module AudioContracts.lean CueWire F01 \
 check_module StreamContracts.lean CueWire.F02 F02 \
   env LEAN_PATH="$tmp" "$lean_bin" -DwarningAsError=true -o "$tmp/StreamContracts.olean" StreamContracts.lean
 check_module RingContracts.lean CueWire.F02.Ring F02-ring \
-  env LEAN_PATH="$tmp" "$lean_bin" -DwarningAsError=true RingContracts.lean
+  env LEAN_PATH="$tmp" "$lean_bin" -DwarningAsError=true -o "$tmp/RingContracts.olean" RingContracts.lean
+check_module FinalContracts.lean CueWire.F02.Final F02-final \
+  env LEAN_PATH="$tmp" "$lean_bin" -DwarningAsError=true FinalContracts.lean

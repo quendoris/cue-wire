@@ -104,3 +104,11 @@ runtime refinement claimed. The full audit and F02 remain separate.
 Operator strict gate displays 30/30 F01 and 39/39 F02 empty sets.
 See [evidence](formal-f02.md#f021a-acceptance--2026-12-08).
 F02.2 ring candidates are pending kernel verification. No runtime code changed.
+
+## F02.2 accepted / F02.3 composition
+
+92 existing theorem declarations accepted with empty axiom sets; operator
+screenshot hash and scope recorded in [ring evidence](formal-f02-ring.md).
+Final composition is a new candidate, not yet checked. No runtime changes.
+The formal investigation is bounded to the implemented core; see the
+[stopping criteria](formal-f02-final.md). Full workstation audit remains pending.

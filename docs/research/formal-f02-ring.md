@@ -1,6 +1,6 @@
 # F02.2 — ring memory and modulo address contracts
 
-Status: proof candidate, kernel execution pending. 23 theorem declarations.
+Status: operator-accepted, 23/23 empty dependency sets.
 F01.2 (30) and F02.1a (39) remain frozen.
 
 ## Address arithmetic
@@ -46,3 +46,16 @@ No full inductive combined memory/trace theorem or fault/startup refinement
 in this revision. These are the next layer, with an independent native
 coordinate oracle. No new C execution claimed. All proofs must pass
 the pinned Lean 4.36.0 gate with empty transitive axiom sets.
+
+## F02.2 operator acceptance — 2026-12-08
+
+Screenshot from the operator after the revision at `7c3c9fc2808651eb20b31a2cc484d1ad897b1d95` shows
+F02 39/39 and F02-ring 23/23, returning to the shell with no visible
+errors/warnings. The strict script checks F01 first; its 30/30 result was
+previously accepted, and its successful completion is implied by reaching
+the final module. Screenshot does not show the F01 output itself.
+RingContracts.lean blob 62022880bc182c4d4b1f4cb23887f0bfa51bb7b9.
+check.sh blob a69e64a414a6d9ce5a8aa1a122d096e0a578d259.
+Screenshot SHA-256 d94e54507df77a108ec8210610994a1bcf51ff32ad90745a60a34dfdc9b57c83.
+Image not committed. No independent kernel run claimed. All 92 existing
+proof statements and sources frozen. Next: [composition](formal-f02-final.md).

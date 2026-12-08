@@ -102,7 +102,7 @@ class CaptureTests(unittest.TestCase):
         rows=[{"description":h.PREFIX+"1"*32+" cue:0"}]
         with patch.object(h,"invocation",return_value="2"*32),patch.object(h,"bindings",return_value=rows),patch.object(h,"verification",return_value=[]),patch.object(k,"read_profile",return_value=k.defaults()),patch.object(protocol,"request",return_value="OK groups applied") as req:
             work.activate_groups([{"gesture":["KP_4"],"tracks":["/music/a.wav","/music/b.wav"]}],"KP_Decimal")
-            req.assert_called_once_with("group-map KP_4=01",timeout_seconds=.5)
+            req.assert_called_once_with("group-map KP_4=0,1",timeout_seconds=.5)
             for bad in ({"gesture":["KP_4"],"tracks":["/music/c.wav"]},{"gesture":["F8"],"tracks":["/music/a.wav"]}):
                 with self.assertRaises(ValueError):work.activate_groups([bad],"KP_Decimal")
             self.assertEqual(req.call_count,1)
@@ -118,7 +118,11 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(session.directory_cues(d),[f"0={folder/'a.WAV'}",f"1={folder/'B.wav'}"])
             for i in range(9):
                 (folder/f"{i}.wav").write_bytes(b"RIFF"+bytes(4)+b"WAVE"+bytes(40))
-            with self.assertRaises(session.SessionError):session.directory_cues(d)
+            prepared=session.directory_cues(d)
+            self.assertEqual(len(prepared),11)
+            self.assertTrue(prepared[-1].startswith("10="))
+            self.assertEqual(session.parse_cues(prepared),prepared)
+            with self.assertRaises(session.SessionError):session.parse_cues([f"512={folder/'B.wav'}"])
 
     def test_arrows_and_command_caret(self):
         reader=ui.KeyReader()

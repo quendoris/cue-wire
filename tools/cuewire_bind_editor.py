@@ -17,6 +17,10 @@ MODES=("Name","Name reverse","Size","Date")
 FILTERS=("All","Assigned","Unassigned")
 
 
+class ExistingProfile(ValueError):
+    """An owned saved profile requires an explicit replacement."""
+
+
 def keypad_present():
     """Read capabilities only, never open event devices. None = unknown."""
     seen=False
@@ -208,13 +212,20 @@ class Editor:
         if self.activate is not None and self.allow_io:
             try:
                 self.persist()
+            except ExistingProfile as exc:
+                self.replace_pending=True
+                self.message="Active, not saved: "+str(exc)
             except (OSError,ValueError,RuntimeError) as exc:
                 self.message="Active, not saved: "+str(exc)[:100]
 
     def persist(self,replace=False):
         if not self.allow_io:raise ValueError("Demo: no profile writes")
         if not replace and not self.loaded and (PROFILE.exists() or PROFILE.is_symlink()):
-            raise ValueError("Existing profile: Save, then Replace saved, or binds save --replace")
+            # Check safety before offering a replacement action.
+            m=PROFILE.lstat()
+            if not stat.S_ISREG(m.st_mode) or m.st_uid!=os.getuid() or m.st_mode&0o777!=0o600:
+                raise ValueError("Unsafe existing profile")
+            raise ExistingProfile("Existing profile: click Replace saved to confirm")
         # Never replace an unsafe path even on explicit replace.
         if PROFILE.exists() or PROFILE.is_symlink():
             m=PROFILE.lstat()
@@ -251,11 +262,9 @@ class Editor:
         elif name=="stop":self.field="stop";self.text=self.stop
         elif name in ("save","save-replace"):
             try:self.persist(replace=name=="save-replace")
-            except ValueError:
-                if name=="save" and not self.loaded and PROFILE.exists() and not PROFILE.is_symlink():
-                    self.replace_pending=True
-                    self.message="Existing profile: Replace saved explicitly, or keep it unchanged"
-                else:raise
+            except ExistingProfile:
+                self.replace_pending=True
+                self.message="Existing profile: Replace saved explicitly, or keep it unchanged"
         elif name=="load":
             if not self.allow_io:raise ValueError("Demo: no profile reads")
             if self.dirty:raise ValueError("Save or discard changes first")
@@ -274,7 +283,7 @@ class Editor:
         elif name=="clear":self.selected.clear();self.binding=False;self.pending=[]
 
     def keypad(self,n):
-        if not self.binding:raise ValueError("Choose Assign first")
+        if not self.binding:raise ValueError("Select tracks first")
         self.captured("KP_"+n)
 
     def handle(self,key):
@@ -317,7 +326,7 @@ class Editor:
                         break
                 return False
             if self.binding and len(key)==1 and key in "0123456789":
-                self.message="Use physical registered NumPad or on-screen keypad"
+                self.message="Use physical registered NumPad"
                 return False
             if key in ("UP","DOWN","LEFT","RIGHT"):
                 items=self.items()
@@ -402,7 +411,8 @@ def paint(e,canvas):
         target(x,h-4,len(label),1,label,"action",action,ui.SITE_ACCENT);x+=len(label)+2
     else:
         target(x,h-4,6,1,"[Load]","action","load",ui.MUTED);x+=8
-    canvas.write(x,h-4,"Stop: "+e.stop,ui.MUTED,maxlen=w-x-2)
+    stop_label="Stop: "+e.stop
+    target(x,h-4,len(stop_label),1,stop_label,"action","stop",ui.MUTED)
     canvas.write(3,h-3,display(e.message),ui.MUTED,maxlen=w-6)
     label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending)+" | Enter confirms | Esc cancels" if e.binding else "Click / Space select | Enter command")
     canvas.write(3,h-2,display(label),ui.SITE_ACCENT,maxlen=w-6)

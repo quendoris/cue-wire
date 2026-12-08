@@ -23,10 +23,11 @@ class BootstrapTests(unittest.TestCase):
     def test_wheel_manifest_hash_and_pin(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); data=self.wheelhouse(root)
-            lock=boot.wheel_requirements(root)
-            self.assertEqual(lock.count("--hash=sha256:"),2)
-            (root/data["numpy"]["filename"]).write_bytes(b"changed")
-            with self.assertRaisesRegex(RuntimeError,"hash mismatch"):boot.wheel_requirements(root)
+            with patch.object(boot,"trusted_wheels",return_value=data):
+                lock=boot.wheel_requirements(root)
+                self.assertEqual(lock.count("--hash=sha256:"),2)
+                (root/data["numpy"]["filename"]).write_bytes(b"changed")
+                with self.assertRaisesRegex(RuntimeError,"hash mismatch"):boot.wheel_requirements(root)
 
     def test_manifest_rejects_path_injection(self):
         with tempfile.TemporaryDirectory() as tmp:

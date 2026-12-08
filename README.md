@@ -20,6 +20,16 @@ frozen offline references and measured counterexamples are preserved.
 | [Historical index](docs/research/source-index.md) | Original experiment documents |
 | [Lean 4.36 formalization](formal/README.md) | Exact arithmetic model and proof boundary |
 
+## Pre-release source launcher
+
+See [offline launch](docs/offline-launch.md) and [dependency/license review](docs/release-dependencies.md).
+
+~~~bash
+./run --library-dir /absolute/path/to/wavs
+~~~
+
+Explicit offline source preparation, host prerequisites required. New integration awaits workstation verification.
+
 ## Accepted runtime
 
 Frozen code: [`7f01096f`](https://github.com/quendoris/cue-wire/commit/7f01096f86880304651712eede41e1f3b5add580).

@@ -25,3 +25,7 @@
 /voice-audition-*/
 /voice-compare-*/
 /voice-strong-*/
+
+# Local downloaded release payloads; tracked platform lock stays separate.
+/release/wheels/
+/release/.wheels-*/

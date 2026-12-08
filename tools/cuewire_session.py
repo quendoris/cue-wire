@@ -498,6 +498,7 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--acoustic-bridge",help="path to tested native v3 bridge")
     ap.add_argument("--bootstrap",action="store_true",help="explicit offline source preparation inside owned scope")
     ap.add_argument("--wheelhouse",help="absolute path to reviewed local wheelhouse; no network")
+    ap.add_argument("--force-private-python",action="store_true",help="exercise local wheel fallback even if host imports work")
     ap.add_argument("--runtime-dir",help=argparse.SUPPRESS)
     ap.add_argument("--replace-profile",action="store_true",
                     help="allow explicit overwrite only together with --configure")
@@ -507,6 +508,8 @@ def main(argv:list[str]|None=None)->int:
             raise SessionError("--library-dir requires managed PCM run and excludes --cue")
         if a.bootstrap and (not a.acoustic or not a.pcm or not (a.run or a.inside_scope) or not a.workspace or not (a.hotkeys or a.hotkeys_token) or a.acoustic_bridge):
             raise SessionError("--bootstrap requires managed acoustic PCM and builds its own bridge")
+        if a.force_private_python and (not a.bootstrap or a.acoustic_python or not a.wheelhouse):
+            raise SessionError("--force-private-python requires --bootstrap, wheelhouse and no explicit Python")
         if a.wheelhouse and not a.bootstrap:
             raise SessionError("--wheelhouse requires --bootstrap")
         if a.runtime_dir and not (a.inside_scope and a.bootstrap and a.hotkeys_token):
@@ -558,7 +561,7 @@ def main(argv:list[str]|None=None)->int:
                 hotkeys.install(cuewire_keymap.read_profile(),a.hotkeys_token)
             if a.bootstrap:
                 import cuewire_bootstrap as bootstrap
-                BIN, a.acoustic_python, a.acoustic_bridge = bootstrap.prepare(ROOT, Path(a.runtime_dir), a.acoustic_python, a.wheelhouse)
+                BIN, a.acoustic_python, a.acoustic_bridge = bootstrap.prepare(ROOT, Path(a.runtime_dir), a.acoustic_python, a.wheelhouse, a.force_private_python)
             folder=a.library_dir
             if a.pcm and folder is None and not a.cue:
                 from cuewire_workspace import read_folder
@@ -605,6 +608,7 @@ def main(argv:list[str]|None=None)->int:
         if a.bootstrap:
             args.append("--bootstrap")
             if a.wheelhouse:args.extend(["--wheelhouse",str(Path(a.wheelhouse).resolve())])
+            if a.force_private_python:args.append("--force-private-python")
         # Entire engine + TUI belong to the same emergency cgroup.
         # The invoker stays outside and does not modify other processes.
         if a.hotkeys:

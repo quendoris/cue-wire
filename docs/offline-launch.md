@@ -45,9 +45,15 @@ digest is not proof of upstream provenance. Only direct local wheel URLs
 with exact hashes are passed to pip, --no-index --no-deps --require-hashes,
 no source builds or cache. Host pip with --python support is needed only
 for this path; a private venv without pip is created under the session.
-No wheels are distributed by this commit. Platform selection, independent
-license/notice collection, trusted release manifests and binary packaging
-are remaining release work. Do not treat this as a clean-install pass yet.
+The committed initial wheel lock is specific to CPython 3.14, Linux x86_64, glibc. It records the exact SHA-256 values from the upstream PyPI file pages. No wheels are committed. Explicitly prepare them with:
+
+    python3 tools/prepare_release_wheels.py
+
+This is the only online preparation command; it downloads but does not install packages. It extracts metadata and notices for review. The normal launch never calls it. Test the isolated path even if host packages exist:
+
+    ./run --library-dir /data/mus --force-private-python
+
+Review the wheel notices and signed release manifest before redistribution. Other platforms and binary packaging remain open. Do not treat this as a clean-install pass yet.
 
 ## Verification
 

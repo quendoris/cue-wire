@@ -74,6 +74,9 @@ def probe(python):
     except (OSError,ValueError,subprocess.TimeoutExpired):
         return False
 
+def trusted_wheels():
+    return json.loads((Path(__file__).resolve().parents[1]/"release/wheels-cp314-linux-x86_64.json").read_text())
+
 def wheel_requirements(wheelhouse):
     """Only reviewed direct local wheels, exact names, pins and hashes.
     No requirements options/URLs or untrusted pip configuration accepted.
@@ -84,7 +87,10 @@ def wheel_requirements(wheelhouse):
     lock=root/"wheels.json"
     if lock.is_symlink() or not lock.is_file() or lock.stat().st_size>16384:
         raise RuntimeError("Missing or invalid wheels.json")
-    data=json.loads(lock.read_text())
+    try:data=json.loads(lock.read_text())
+    except (ValueError,UnicodeError) as exc:raise RuntimeError("Invalid wheel JSON") from exc
+    trusted=trusted_wheels()
+    if data!=trusted:raise RuntimeError("Wheel manifest differs from pinned upstream hashes")
     if not isinstance(data,dict) or set(data)!=set(PINS):
         raise RuntimeError("Wheel manifest must contain exactly numpy and scipy")
     lines=[]
@@ -106,13 +112,14 @@ def wheel_requirements(wheelhouse):
         lines.append(wheel.as_uri()+" --hash=sha256:"+digest)
     return "\n".join(lines)+"\n"
 
-def choose_python(work,explicit,wheelhouse):
+def choose_python(work,explicit,wheelhouse,force=False):
+    if force and explicit:raise RuntimeError("Private Python and explicit Python are mutually exclusive")
     if explicit:
         p=Path(explicit).expanduser()
         if not p.is_absolute() or not probe(p):
             raise RuntimeError("Explicit Python must import pinned numpy/scipy: "+str(PINS))
         return p
-    if probe(sys.executable):
+    if not force and probe(sys.executable):
         print("[cuewire] Compatible host Python dependencies",flush=True)
         return Path(sys.executable)
     if wheelhouse is None:
@@ -133,7 +140,7 @@ def choose_python(work,explicit,wheelhouse):
     if not probe(p):raise RuntimeError("Private venv failed pinned import check")
     return p
 
-def prepare(root,work,explicit=None,wheelhouse=None):
+def prepare(root,work,explicit=None,wheelhouse=None,force=False):
     base=runtime_root(root)
     if work.parent!=base or not re.fullmatch(r"session-[A-Za-z0-9_-]+",work.name) or work.is_symlink():
         raise RuntimeError("Invalid guardian runtime path")
@@ -148,7 +155,7 @@ def prepare(root,work,explicit=None,wheelhouse=None):
     os.environ["PYTHONDONTWRITEBYTECODE"]="1"
     os.environ["OPENBLAS_NUM_THREADS"]="1"
     flags=shlex.split(checked(["pkg-config","--cflags","--libs","libpipewire-0.3"],capture=True).stdout)
-    python=choose_python(work,explicit,wheelhouse)
+    python=choose_python(work,explicit,wheelhouse,force)
     print("[cuewire] Building native components offline; Super+C cancels",flush=True)
     checked(["cargo","build","--release","--locked","--offline"],cwd=root,env=env)
     bridge=work/"native-bridge"

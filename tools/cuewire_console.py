@@ -99,9 +99,9 @@ def validate_socket_location(environment: Mapping[str, str] | None = None) -> Pa
 def operator_command(value: str) -> tuple[str, str | None]:
     """Allowlist ensures no command injection and no hidden shell dispatch."""
     command = value.strip()
-    if command in ("status", "stop", "quit", "gains", "scope", "normalization") or re.fullmatch(r"normalization [0-9]",command,flags=re.ASCII):
+    if command in ("status", "stop", "quit", "gains", "scope", "normalization") or (re.fullmatch(r"normalization (?:0|[1-9][0-9]{0,2})",command,flags=re.ASCII) and int(command.split()[1])<512):
         return ("remote", command)
-    if len(command)<=2058 and re.fullmatch(r"group-map (?:-|[A-Za-z0-9_+,=|]+)",command,flags=re.ASCII):
+    if len(command)<=32778 and re.fullmatch(r"group-map (?:-|[A-Za-z0-9_+,=|]+)",command,flags=re.ASCII):
         return ("remote",command)
     if command in ("capture on","capture off","capture-poll") or re.fullmatch(r"hotkey [0-9] (?:single|double) [A-Za-z0-9_+]{1,80}",command,flags=re.ASCII):
         return ("remote",command)

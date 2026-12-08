@@ -3,7 +3,8 @@
 //! true-peak analyzer of the exact decoded track. No AGC or sample processing.
 use super::engine::TrackGain;
 
-pub const TARGET_LUFS: f64 = -20.0;
+pub const TARGET_LUFS: f64 = -20.0; // game send, unchanged
+pub const LOCAL_TARGET_LUFS: f64 = -8.3;
 pub const HEADROOM_DBTP: f64 = -3.0;
 pub const MAX_BOOST_DB: f64 = 6.0;
 
@@ -30,13 +31,15 @@ pub struct Plan {
 /// are refused. Caller can explicitly choose a bypass policy instead.
 /// Target refers to the measured track channel layout, NOT the mono
 /// downmix after user gain, cancellation, limiter or master gain.
-pub fn plan(m: Measurement) -> Result<Plan, Error> {
+pub fn plan(m: Measurement) -> Result<Plan, Error> { plan_at(m,TARGET_LUFS) }
+pub fn plan_local(m: Measurement) -> Result<Plan, Error> { plan_at(m,LOCAL_TARGET_LUFS) }
+fn plan_at(m: Measurement,target:f64) -> Result<Plan, Error> {
     if !m.integrated_lufs.is_finite() || !m.true_peak_dbtp.is_finite()
         || !(-150.0..=30.0).contains(&m.integrated_lufs)
         || !(-150.0..=30.0).contains(&m.true_peak_dbtp) {
         return Err(Error::InvalidMeasurement);
     }
-    let desired = TARGET_LUFS - m.integrated_lufs;
+    let desired = target - m.integrated_lufs;
     let boosted = desired.min(MAX_BOOST_DB);
     let peak_cap = HEADROOM_DBTP - m.true_peak_dbtp;
     let applied = boosted.min(peak_cap);
@@ -86,6 +89,17 @@ mod tests {
                 assert!(x.gain.value()>0. && x.gain.value()<=2.);
             }
         }
+    }
+    #[test]
+    fn local_target_preserves_peak_and_boost_limits(){
+        let x=Measurement{integrated_lufs:-8.3,true_peak_dbtp:1.4};
+        let a=plan(x).unwrap();let b=plan_local(x).unwrap();
+        assert_eq!(b.desired_db,0.);
+        assert_eq!(b.applied_db,-4.4);
+        assert!(b.peak_limited);
+        assert!(b.applied_db>a.applied_db);
+        let quiet=plan_local(Measurement{integrated_lufs:-40.,true_peak_dbtp:-20.}).unwrap();
+        assert_eq!(quiet.applied_db,6.);
     }
     #[test]
     fn silence_and_invalid_measurements_are_not_guessed() {

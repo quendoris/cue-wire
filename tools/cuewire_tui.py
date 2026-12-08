@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 import math
+import re
 import os
 import signal
 import select
@@ -730,6 +731,16 @@ class KeyReader:
             if self.sequence:
                 self.sequence.append(byte)
                 seq=bytes(self.sequence)
+                if seq.startswith(b"\x1b[<"):
+                    match=re.fullmatch(rb"\x1b\[<([0-9]{1,3});([0-9]{1,5});([0-9]{1,5})([Mm])",seq)
+                    if match:
+                        button,x,y=map(int,match.groups()[:3])
+                        if match[4]==b"M" and 1<=x<=10000 and 1<=y<=10000:
+                            results.append(f"MOUSE:{button}:{x-1}:{y-1}")
+                        self.sequence.clear()
+                    elif len(seq)>32 or seq[-1] not in b"0123456789;<":
+                        self.sequence.clear()
+                    continue
                 mapping={
                     b"\x1b[A":"UP",b"\x1b[B":"DOWN",
                     b"\x1b[C":"RIGHT",b"\x1b[D":"LEFT",
@@ -756,6 +767,9 @@ class KeyReader:
             elif 32<=byte<=126:results.append(chr(byte))
         return results
     def flush_esc(self)->list[str]:
+        if bytes(self.sequence).startswith(b"\x1b[<"):
+            self.sequence.clear()
+            return []
         if bytes(self.sequence)==b"\x1b":
             self.sequence.clear()
             return ["ESC"]
@@ -768,6 +782,12 @@ class TerminalSession:
         self.input=sys.stdin if stream is None else stream
         self.output=sys.stdout if output is None else output
         self.previous=None
+        self.mouse_enabled=False
+    def mouse(self,enabled:bool):
+        if enabled==self.mouse_enabled:return
+        self.mouse_enabled=enabled
+        self.output.write("\x1b[?1000h\x1b[?1006h" if enabled else "\x1b[?1006l\x1b[?1000l")
+        self.output.flush()
     def __enter__(self):
         if not self.input.isatty() or not self.output.isatty():
             raise RuntimeError("M7.1 animated TUI requires an interactive terminal")
@@ -785,6 +805,7 @@ class TerminalSession:
         if self.previous is not None:
             try:termios.tcsetattr(self.input.fileno(),termios.TCSADRAIN,self.previous)
             finally:
+                self.mouse(False)
                 self.output.write("\x1b[0m\x1b[?25h\x1b[?1049l")
                 self.output.flush()
 
@@ -819,8 +840,9 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
         prior[sig]=signal.getsignal(sig)
         signal.signal(sig,end_from_signal)
     try:
-        with TerminalSession():
+        with TerminalSession() as terminal:
             while not state.terminated:
+                terminal.mouse(work is not None and work.tab==2 and state.focus=="window")
                 if engine_alive is not None and not engine_alive():
                     raise RuntimeError("Managed PCM engine exited; closing UI")
                 now=time.monotonic()
@@ -856,7 +878,8 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                     data=os.read(sys.stdin.fileno(),256)
                     if not data:break
                     for key in reader.feed(data):
-                        if work is None:apply_key(state,key)
+                        if work is None:
+                            if not key.startswith("MOUSE:"):apply_key(state,key)
                         else:work.handle(key)
                         last_key=now
                     last_frame=0.0

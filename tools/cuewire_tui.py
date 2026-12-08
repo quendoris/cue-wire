@@ -622,7 +622,8 @@ def paint(model:Model,width:int,height:int,seconds:float=0.0)->tuple[Canvas,Layo
         result.write(1,3,f"Minimum {MIN_WIDTH}x{MIN_HEIGHT}; resize or Ctrl+C",MUTED)
         return result,geometry
     result.write(2,1,"QUENDORIS   /   CUEWIRE  M7.1",SITE_ACCENT,True)
-    mode=f"[ {model.mode} / NO LIVE DSP ]"
+    acoustic=isinstance(model,LiveModel) and model.report.connected and model.report.mic=="cuewire-m91-e-source"
+    mode=f"[ {model.mode} / "+("F INPUT" if acoustic else "NO LIVE DSP")+" ]"
     result.write(max(2,width-len(mode)-3),1,mode,MUTED)
     result.write(2,2,"COMPACT OPERATOR  •  TAB NAVIGATION  •  M6 RESEARCH FROZEN",MUTED)
     for index,frame in enumerate(geometry.panels):

@@ -226,8 +226,8 @@ impl Pcm {
             graph_args:names,check:None,check_started:now,last_check:now,
             last_input:now,last_send:now,last_local:now})
     }
-    pub fn active(&self)->Option<u8>{self.stream.status().slot}
-    pub fn play(&mut self,id:u8,path:&std::path::Path)->Result<(),String>{
+    pub fn active(&self)->Option<u16>{self.stream.status().slot}
+    pub fn play(&mut self,id:u16,path:&std::path::Path)->Result<(),String>{
         self.stop();
         let (gain,stamp)=match self.normalization.as_ref(){
             None=>(TrackGain::UNITY,None),
@@ -251,7 +251,7 @@ impl Pcm {
             _=>return Err("unknown gain".into())}
         self.stream.set_gains(g);Ok(())
     }
-    pub fn normalization(&self,slot:Option<u8>)->String{
+    pub fn normalization(&self,slot:Option<u16>)->String{
         let Some(library)=self.normalization.as_ref() else {
             return "OK normalization=off mode=pcm".into();
         };

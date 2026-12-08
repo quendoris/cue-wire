@@ -199,6 +199,24 @@ class Editor:
         self.groups,self.stop=groups,stop
         self.dirty=True
         self.message="Active / unsaved" if self.activate is not None else "Draft staged; not active"
+        if self.activate is not None and self.allow_io:
+            try:
+                self.persist()
+            except (OSError,ValueError,RuntimeError) as exc:
+                self.message="Active, not saved: "+str(exc)[:100]
+
+    def persist(self,replace=False):
+        if not self.allow_io:raise ValueError("Demo: no profile writes")
+        if not replace and not self.loaded and (PROFILE.exists() or PROFILE.is_symlink()):
+            raise ValueError("Existing profile: binds save --replace to replace explicitly")
+        # Never replace an unsafe path even on explicit replace.
+        if PROFILE.exists() or PROFILE.is_symlink():
+            m=PROFILE.lstat()
+            if not stat.S_ISREG(m.st_mode) or m.st_uid!=os.getuid() or m.st_mode&0o777!=0o600:
+                raise ValueError("Unsafe existing profile")
+        save(self.groups,self.stop,self.free)
+        self.loaded=True;self.dirty=False
+        self.message="Active / saved" if self.groups==self.active_groups else "Draft saved; not active"
 
     def confirm(self):
         if not self.pending:raise ValueError("Press a key before Enter")
@@ -221,12 +239,7 @@ class Editor:
             if not self.free:raise ValueError("Use binds --free for expanded chords")
             self.field="gesture";self.text=""
         elif name=="stop":self.field="stop";self.text=self.stop
-        elif name=="save":
-            if not self.allow_io:raise ValueError("Demo: no profile writes")
-            if not self.loaded and (PROFILE.exists() or PROFILE.is_symlink()):
-                raise ValueError("Existing draft: load it explicitly before editing")
-            save(self.groups,self.stop,self.free);self.loaded=True;self.dirty=False
-            self.message="Saved local bindings" if self.groups==self.active_groups else "Draft saved; not active"
+        elif name in ("save","save-replace"):self.persist(replace=name=="save-replace")
         elif name=="load":
             if not self.allow_io:raise ValueError("Demo: no profile reads")
             if self.dirty:raise ValueError("Save or discard changes first")
@@ -264,7 +277,7 @@ class Editor:
             if key=="ESC":
                 if self.binding:self.selected.clear();self.binding=False;self.pending=[];return False
                 if self.dirty:
-                    self.message="Unsaved changes. Save or press q to discard."
+                    self.message="Unsaved changes. Save or press q to leave without saving."
                     return False
                 return True
             if key=="q":return True
@@ -312,7 +325,7 @@ def paint(e,canvas):
     for y in range(1,h-1):
         for x in range(1,w-1):canvas.cell(x,y," ",bg=bg)
     canvas.rect(ui.Rect(1,1,w-2,h-2),True,fill_alpha=1.)
-    canvas.write(3,1," BINDINGS / MUSIC OBJECTS - DRAFT ",ui.SITE_ACCENT,True)
+    canvas.write(3,1," BINDINGS / MUSIC OBJECTS ",ui.SITE_ACCENT,True)
     canvas.write(max(3,w-22),1,"ASSIGN" if e.binding else "PLAYBACK",ui.SITE_ACCENT,True)
     def target(x,y,ww,hh,label,kind,value,color=ui.MUTED,fill=False):
         ww=min(ww,w-1-x);hh=min(hh,h-1-y)
@@ -353,6 +366,7 @@ def paint(e,canvas):
         label=("> " if j+e.offset==e.cursor else "  ")+("[x] " if selected else "[ ] ")+tracks[0].name
         if i is not None:label+=" +"+str(len(tracks)-1) if len(tracks)>1 else ""
         suffix=(" / "+",".join(v.replace("KP_","") for v in e.groups[i]["gesture"])) if i is not None else ""
+        if i is not None and e.groups[i] not in e.active_groups:suffix+=" *"
         color=COLORS[i%len(COLORS)] if i is not None else ui.TEXT
         target(xx,yy,cw-1,stride,label[:max(0,cw-2-len(suffix))]+suffix,"track",tracks,color,selected or i is not None)
         if stride>1 and len(tracks)>1:canvas.write(xx,yy+1,f"Random group: {len(tracks)} tracks",color,maxlen=cw-1)

@@ -105,6 +105,8 @@ class Workspace:
         self.saved_next:dict[int,Path]={}
         self.library_loaded=False
         self.binding_editor=None
+        self.capture_selection=None
+        self.capture_poll_at=0.0
         # Only the managed launcher knows the exact paths given to Rust.
         # Do not infer active filenames from an edited next-session profile.
         self.running_cues={int(v[0]):Path(v[2:]) for v in cues
@@ -143,8 +145,40 @@ class Workspace:
             owned,self.meters=self.meters,None
             owned.close()
 
+    def sync_capture(self)->None:
+        if not self.live or not self.model.managed or self.model.terminated:return
+        e=self.binding_editor
+        selection=(frozenset(e.selected),e.free,e.field,self.model.focus) if self.tab==2 and e is not None and e.binding and e.selected else None
+        if selection==self.capture_selection:return
+        # A failed acknowledgement is fatal, never fall back to playback.
+        mode="on" if selection is not None else "off"
+        if protocol.request("capture "+mode,timeout_seconds=.5)!="OK capture "+mode:
+            raise RuntimeError("Binding capture state was not acknowledged; closing session")
+        self.capture_selection=selection
+        self.capture_poll_at=0.0
+
+    def poll_capture(self,now:float)->bool:
+        if self.capture_selection is None or now<self.capture_poll_at:return False
+        self.capture_poll_at=now+.08
+        response=protocol.request("capture-poll",timeout_seconds=.5)
+        prefix="OK capture "
+        if not response.startswith(prefix):
+            raise RuntimeError("Binding capture lost; closing session")
+        value=response[len(prefix):]
+        if value=="empty":return False
+        e=self.binding_editor
+        if e is None:raise RuntimeError("Capture without editor")
+        if value=="overflow":
+            e.pending=[];e.message="Too many pending keys; enter sequence again"
+        elif e.field is None and self.model.focus=="window":
+            try:e.captured(value)
+            except (ValueError,RuntimeError) as exc:
+                e.pending=[];e.message=display(exc)[:120]
+        self.sync_capture()
+        return True
+
     def tick(self,now:float)->bool:
-        changed=False
+        changed=self.poll_capture(now)
         if self.live and self.tab==4 and now-self.last_gain_refresh>=.5:
             self.last_gain_refresh=now
             previous=self.pcm_gains
@@ -178,7 +212,10 @@ class Workspace:
     def switch(self,index:int)->None:
         if index%len(TABS)!=5:
             self.close_meters()
-        self.tab=index%len(TABS)
+        next_tab=index%len(TABS)
+        if self.tab==2 and next_tab!=2 and self.binding_editor is not None:
+            self.binding_editor.action("clear")
+        self.tab=next_tab
         self.scroll=0
         if self.tab==2 and self.binding_editor is None:
             self.binding_editor=bind_editor.Editor(allow_io=self.live)
@@ -313,6 +350,10 @@ class Workspace:
         return False
 
     def handle(self,key:str)->None:
+        self._handle(key)
+        self.sync_capture()
+
+    def _handle(self,key:str)->None:
         m=self.model
         if m.terminated:
             return
@@ -343,6 +384,9 @@ class Workspace:
             elif self.binding_editor.handle(key):
                 self.binding_editor=None
                 self.switch(0)
+            return
+        if self.tab!=4 and key in ("LEFT","RIGHT"):
+            self.switch(self.tab+(1 if key=="RIGHT" else -1))
             return
         if self.tab==0:
             ui.apply_key(m,key)
@@ -516,7 +560,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M8.4a".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.5b".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2

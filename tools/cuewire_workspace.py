@@ -77,14 +77,14 @@ def free_slots(files,occupied):
     """Deterministically fill free slots with unassigned files; no overwrite."""
     used=set(occupied.values())
     available=(p for p in files if p not in used)
-    return dict(zip((n for n in range(10) if n not in occupied),available))
+    return dict(zip((n for n in range(512) if n not in occupied),available))
 
 
 def cue_number(model:ui.Model)->int|None:
     if isinstance(model,ui.LiveModel):
         if not model.report.connected:
             return None
-        match=re.fullmatch(r"Some\(([0-9])\)",model.report.active_cue)
+        match=re.fullmatch(r"Some\(([0-9]{1,3})\)",model.report.active_cue)
         return int(match.group(1)) if match else None
     return model.active_cue
 
@@ -108,8 +108,8 @@ class Workspace:
         self.capture_poll_at=0.0
         # Only the managed launcher knows the exact paths given to Rust.
         # Do not infer active filenames from an edited next-session profile.
-        self.running_cues={int(v[0]):Path(v[2:]) for v in cues
-                           if re.match(r"^[0-9]=",v)}
+        self.running_cues={int(v.partition("=")[0]):Path(v.partition("=")[2]) for v in cues
+                           if re.match(r"^(?:0|[1-9][0-9]{0,2})=",v)}
         if not self.live:
             self.running_cues={4:Path("Demo - Thunderstruck.wav")}
             self.files=(Path("/demo/Thunderstruck.wav"),Path("/demo/Sample 2.wav"))
@@ -167,7 +167,7 @@ class Workspace:
             if any(p not in paths for p in g["tracks"]):
                 raise ValueError("Track not prepared: add via Library, save library, restart")
             encoded.append(",".join(c.replace(" ","") for c in g["gesture"])+"="+
-                           "".join(str(paths[p]) for p in g["tracks"]))
+                           ",".join(str(paths[p]) for p in g["tracks"]))
         try:
             result=protocol.request("group-map "+("|".join(encoded) or "-"),timeout_seconds=.5)
         except protocol.ConsoleError as exc:
@@ -359,10 +359,10 @@ class Workspace:
         if entered.startswith("slot "):
             parts=entered.split()
             self.switch(3)
-            if (len(parts)!=3 or not re.fullmatch("[0-9]",parts[1])
+            if (len(parts)!=3 or not re.fullmatch("(?:0|[1-9][0-9]{0,2})",parts[1]) or int(parts[1])>=512
                     or not re.fullmatch("[0-9]{1,3}",parts[2])
                     or not 1<=int(parts[2])<=len(self.files)):
-                m.add("REFUSED: slot 4 1 (slot 0..9, listed file number)")
+                m.add("REFUSED: slot 4 1 (track 0..511, listed file number)")
                 return True
             slot=int(parts[1])
             self.staged[slot]=self.files[int(parts[2])-1]
@@ -381,7 +381,7 @@ class Workspace:
                     import cuewire_session as session
                     # Merge with the current local next-session profile.
                     # Explicit command is the only write, never during scan.
-                    current={int(v[0]):v[2:] for v in session.private_profile_cues()}
+                    current={int(v.partition("=")[0]):v.partition("=")[2] for v in session.private_profile_cues()}
                     if not current:
                         current={n:str(p) for n,p in self.running_cues.items()}
                     current.update({n:str(p) for n,p in self.staged.items()})
@@ -615,7 +615,7 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
         return canvas,geo
     # Retain the original command dock and footer byte-for-byte.
     # Only the upper header/navigation and workspace content are changed.
-    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.5d".ljust(30),ui.SITE_ACCENT,True)
+    canvas.write(2,1,"QUENDORIS / CUEWIRE M9.6a".ljust(30),ui.SITE_ACCENT,True)
     for x in range(2,width-2):
         canvas.cell(x,2," ")
     x=2

@@ -2,6 +2,7 @@
 import sys
 from pathlib import Path
 import unittest
+import tempfile
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 import cuewire_bind_editor as e
@@ -9,6 +10,7 @@ import cuewire_workspace as w
 import cuewire_tui as ui
 import cuewire_dynamic_hotkeys as h
 import cuewire_console as protocol
+import cuewire_keymap as k
 
 class CaptureTests(unittest.TestCase):
     def test_selection_arms_and_enter_disarms(self):
@@ -62,6 +64,49 @@ class CaptureTests(unittest.TestCase):
             request.assert_called_once_with("hotkey 4 single KP_7",timeout_seconds=.5)
         self.assertEqual(protocol.operator_command("capture on"),("remote","capture on"))
         with self.assertRaises(protocol.ConsoleError):protocol.operator_command("hotkey 4 single KP_7;quit")
+
+    def test_enter_without_selection_opens_dock(self):
+        m=ui.Model();work=w.Workspace(m);work.switch(2)
+        work.handle("ENTER")
+        self.assertEqual(m.focus,"command")
+        work.handle("ESC")
+        self.assertEqual(m.focus,"window")
+
+    def test_single_enter_activates_then_saves_and_refusal_keeps_selection(self):
+        with tempfile.TemporaryDirectory() as d:
+            audit=Path(d)/"audit";audit.mkdir(mode=0o700)
+            with patch.object(k,"DIRECTORY",audit),patch.object(e,"PROFILE",audit/"groups.json"),patch.object(e,"keypad_present",return_value=True):
+                ed=e.Editor()
+                p=Path("/music/a.wav")
+                ed.select((p,));ed.captured("KP_4")
+                self.assertEqual(ed.groups,[])
+                self.assertFalse(e.PROFILE.exists())
+                def reject(*args):raise ValueError("Track not prepared")
+                ed.activate=reject
+                ed.handle("ENTER")
+                self.assertEqual(ed.selected,{p})
+                self.assertEqual(ed.pending,["KP_4"])
+                self.assertFalse(e.PROFILE.exists())
+                with patch.object(ed,"activate") as apply:
+                    ed.handle("ENTER")
+                    apply.assert_called_once_with([{"gesture":["KP_4"],"tracks":[str(p)]}],"KP_Decimal")
+                self.assertFalse(ed.selected)
+                self.assertFalse(ed.dirty)
+                self.assertEqual(e.load()[0],ed.active_groups)
+                self.assertEqual(ed.message,"Active / saved")
+
+    def test_prepared_group_map_rejects_unknown_paths_and_unregistered_keys(self):
+        m=ui.LiveModel(managed=True)
+        work=w.Workspace(m,("0=/music/a.wav","1=/music/b.wav"))
+        rows=[{"description":h.PREFIX+"1"*32+" cue:0"}]
+        with patch.object(h,"invocation",return_value="2"*32),patch.object(h,"bindings",return_value=rows),patch.object(h,"verification",return_value=[]),patch.object(k,"read_profile",return_value=k.defaults()),patch.object(protocol,"request",return_value="OK groups applied") as req:
+            work.activate_groups([{"gesture":["KP_4"],"tracks":["/music/a.wav","/music/b.wav"]}],"KP_Decimal")
+            req.assert_called_once_with("group-map KP_4=01",timeout_seconds=.5)
+            for bad in ({"gesture":["KP_4"],"tracks":["/music/c.wav"]},{"gesture":["F8"],"tracks":["/music/a.wav"]}):
+                with self.assertRaises(ValueError):work.activate_groups([bad],"KP_Decimal")
+            self.assertEqual(req.call_count,1)
+        with self.assertRaises(ValueError):
+            e.validate([{"gesture":["KP_4"],"tracks":["/a.wav"]},{"gesture":["KP_4","KP_7"],"tracks":["/b.wav"]}],"KP_Decimal",False)
 
     def test_arrows_and_command_caret(self):
         reader=ui.KeyReader()

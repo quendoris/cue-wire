@@ -130,6 +130,20 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsNone(w.cue_number(m))
         self.assertNotIn("actual.wav",w.paint(work,100,32)[0].plain())
 
+    def test_managed_mixer_has_no_implicit_slot_keys(self):
+        m=ui.LiveModel(managed=True)
+        m.report=backend.LiveReport(True,"ready",active_cue="Some(4)")
+        work=w.Workspace(m,("4=/test/Музыка.wav",))
+        work.switch(4)
+        with patch.object(m,"execute") as execute:
+            work.handle("4")
+            execute.assert_not_called()
+            work.handle(".")
+            execute.assert_called_once_with("stop")
+        shown=w.paint(work,100,32)[0].plain()
+        self.assertIn("Музыка.wav",shown)
+        self.assertNotIn("NUMPAD / CUE STATE",shown)
+
     def test_live_model_refreshes_actual_state_after_toggle(self):
         m=ui.LiveModel()
         ready=backend.LiveReport(True,"ready",active_cue="none")

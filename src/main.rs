@@ -108,9 +108,9 @@ fn stop_child(child: &mut Child) {
 // Gesture state belongs to this foreground engine only. No timer thread,
  // input device, persistent history, or delayed single-key action.
 #[derive(Default)]
-struct DoubleTap(Option<(u8,Instant)>);
+struct DoubleTap(Option<(u16,Instant)>);
 impl DoubleTap {
-    fn tap(&mut self,id:u8,now:Instant)->bool {
+    fn tap(&mut self,id:u16,now:Instant)->bool {
         if let Some((previous,first))=self.0 {
             if previous==id {
                 let elapsed=now.saturating_duration_since(first);
@@ -194,14 +194,14 @@ mod capture_tests {
         assert!(!g.route("KP_3".into()));
     }
 }
-type GroupMap=Vec<(Vec<String>,Vec<u8>)>;
+type GroupMap=Vec<(Vec<String>,Vec<u16>)>;
 #[derive(Default)]
 struct GroupRouter {
     map:GroupMap,
     exclusive:bool,
     pending:Option<(String,Instant)>,
 }
-enum GroupRoute { Legacy, Unassigned, Wait, Play(Vec<u8>) }
+enum GroupRoute { Legacy, Unassigned, Wait, Play(Vec<u16>) }
 impl GroupRouter {
     fn replace(&mut self,map:GroupMap){self.map=map;self.pending=None;self.exclusive=true;}
     fn route(&mut self,chord:&str,now:Instant)->GroupRoute{
@@ -226,15 +226,15 @@ impl GroupRouter {
         if self.exclusive{GroupRoute::Unassigned}else{GroupRoute::Legacy}
     }
 }
-fn choose_slot(ids:&[u8])->Result<u8,String>{
+fn choose_slot(ids:&[u16])->Result<u16,String>{
     if ids.is_empty(){return Err("empty group".into());}
     if ids.len()==1{return Ok(ids[0]);}
     let mut random=fs::File::open("/dev/urandom").map_err(|e|e.to_string())?;
     let n=ids.len() as u32;
-    let limit=256-(256%n);
+    let limit=65536-(65536%n);
     for _ in 0..32 {
-        let mut byte=[0u8;1];random.read_exact(&mut byte).map_err(|e|e.to_string())?;
-        let x=u32::from(byte[0]);
+        let mut byte=[0u8;2];random.read_exact(&mut byte).map_err(|e|e.to_string())?;
+        let x=u32::from(u16::from_le_bytes(byte));
         if x<limit{return Ok(ids[(x%n) as usize]);}
     }
     Err("random group selection exhausted its bounded attempts".into())
@@ -249,7 +249,7 @@ mod group_tests {
         assert!(matches!(r.route("KP_2",now),GroupRoute::Legacy));
         let mut empty=GroupRouter{exclusive:true,..GroupRouter::default()};
         assert!(matches!(empty.route("KP_2",now),GroupRoute::Unassigned));
-        r.replace(cuewire::parse_group_map("KP_1=01|KP_4,KP_7=2").unwrap());
+        r.replace(cuewire::parse_group_map("KP_1=0,1|KP_4,KP_7=2").unwrap());
         assert!(matches!(r.route("KP_1",now),GroupRoute::Play(v) if v==vec![0,1]));
         assert!(matches!(r.route("KP_4",now),GroupRoute::Wait));
         assert!(matches!(r.route("KP_7",now),GroupRoute::Play(v) if v==vec![2]));
@@ -271,7 +271,7 @@ struct Supervisor {
     bridge: Child,
     voice: Option<Child>,
     cue_players: Vec<Child>,
-    cue_active: Option<u8>,
+    cue_active: Option<u16>,
     double_tap:DoubleTap,
     capture:CaptureGate,
     groups:GroupRouter,
@@ -356,7 +356,7 @@ impl Supervisor {
         self.cue_active=None;
     }
 
-    fn play(&mut self,id:u8)->Result<String,String>{
+    fn play(&mut self,id:u16)->Result<String,String>{
         let file=self.config.cues.get(&id)
             .ok_or_else(||format!("cue {id} is not configured"))?
             .clone();
@@ -381,7 +381,7 @@ impl Supervisor {
         Ok(format!("playing cue {id} into virtual mic and monitor"))
     }
 
-    fn active_cue(&self)->Option<u8>{
+    fn active_cue(&self)->Option<u16>{
         match self.pcm.as_ref(){Some(p)=>p.active(),None=>self.cue_active}
     }
     fn poll(&mut self)->Result<(), String>{
@@ -513,8 +513,8 @@ fn serve_socket(listener:UnixListener,tx:mpsc::Sender<Event>,running:Arc<AtomicB
                 let _=stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let _=stream.set_write_timeout(Some(Duration::from_millis(500)));
                 let mut line=String::new();
-                let read=BufReader::new((&mut stream).take(4096)).read_line(&mut line);
-                if read.is_ok() && line.len()<4096 && line.ends_with('\n') && (line.len()<128 || line.starts_with("group-map ")) {
+                let read=BufReader::new((&mut stream).take((cuewire::MAX_GROUP_MAP+12) as u64)).read_line(&mut line);
+                if read.is_ok() && line.len()<=cuewire::MAX_GROUP_MAP+11 && line.ends_with('\n') && (line.len()<128 || line.starts_with("group-map ")) {
                     let words:Vec<String>=line.split_whitespace().map(str::to_string).collect();
                     match parse_control(&words){
                         Ok(command)=>{
@@ -610,7 +610,7 @@ fn ctl(action:Control)->Result<(),String>{
         Control::Hotkey(id,double,chord)=>format!("hotkey {id} {} {chord}",if double{"double"}else{"single"}),
         Control::Capture(active)=>format!("capture {}",if active{"on"}else{"off"}),
         Control::CapturePoll=>"capture-poll".into(),
-        Control::GroupMap(map)=>format!("group-map {}",if map.is_empty(){"-".into()}else{map.iter().map(|(s,ids)|format!("{}={}",s.join(","),ids.iter().map(|id|id.to_string()).collect::<Vec<_>>().join(""))).collect::<Vec<_>>().join("|")}),
+        Control::GroupMap(map)=>format!("group-map {}",if map.is_empty(){"-".into()}else{map.iter().map(|(s,ids)|format!("{}={}",s.join(","),ids.iter().map(|id|id.to_string()).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join("|")}),
         Control::Stop=>"stop".into(),
         Control::Status=>"status".into(),
         Control::Quit=>"quit".into(),

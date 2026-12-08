@@ -212,7 +212,9 @@ def render_install(mapping:dict[str,str],token:str,ident:str)->str:
     for action,chord,suffix in registrations(mapping):
         _,_,ignore=split(entries[action])
         target=("double:"+action[-1] if canonical.get(action,"").endswith(" x2") else action)
-        command=shlex.join([sys.executable,str(SCRIPT),"dispatch",ident,target])
+        args=[sys.executable,str(SCRIPT),"dispatch",ident,target]
+        if action.startswith("cue:"):args.append(entries[action].replace(" ",""))
+        command=shlex.join(args)
         flags=("{ dont_inhibit = true, repeating = false, "
                +("ignore_mods = true, " if ignore else "")
                +"description = "+lua_string(description(token,suffix))+" }")
@@ -315,7 +317,7 @@ def release(token:str)->None:
         raise HotkeyError("Temporary binds still registered; run recover")
 
 
-def dispatch(ident:str,action:str)->int:
+def dispatch(ident:str,action:str,chord:str|None=None)->int:
     """Short-lived helper from Hyprland, not a resident keyboard process."""
     validate_token(ident)
     if action not in (*keymap.ACTIONS,"panic") and not re.fullmatch(r"double:[0-9]",action):
@@ -323,10 +325,15 @@ def dispatch(ident:str,action:str)->int:
     # A stale callback must not control another session after restart.
     if invocation()!=ident:
         raise HotkeyError("Stale CueWire invocation; action refused")
+    if chord is not None and (action in ("stop","panic") or keymap.parse_key(chord).replace(" ","")!=chord):
+        raise HotkeyError("Invalid managed chord")
     if action=="panic":
         call(["bash",str(ROOT/"tools/cuewire_scope.sh"),"emergency"],timeout=3)
     else:
         command="stop" if action=="stop" else ("tap " if action.startswith("double:") else "toggle ")+action[-1]
+        if chord is not None:
+            mode="double" if action.startswith("double:") else "single"
+            command=f"hotkey {action[-1]} {mode} {chord}"
         result=protocol.request(command,timeout_seconds=0.5)
         if not result.startswith("OK "):
             raise HotkeyError("CueWire refused control action")
@@ -422,7 +429,7 @@ def main(argv:list[str]|None=None)->int:
     a=p.parse_args(argv)
     try:
         if a.action=="dispatch":
-            if len(a.args)!=2:raise HotkeyError("Bad dispatch arguments")
+            if len(a.args) not in (2,3):raise HotkeyError("Bad dispatch arguments")
             return dispatch(*a.args)
         if a.args:raise HotkeyError("Unexpected arguments")
         require_lua()

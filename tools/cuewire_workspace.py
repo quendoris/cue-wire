@@ -109,6 +109,7 @@ class Workspace:
         self.prepare_current=None
         self.prepare_queue=[]
         self.prepare_poll_at=0.0
+        self.prepare_confirm=None
         self.capture_poll_at=0.0
         # Only the managed launcher knows the exact paths given to Rust.
         # Do not infer active filenames from an edited next-session profile.
@@ -180,8 +181,16 @@ class Workspace:
         paths=sorted(set(paths),key=str)
         if len(paths)+len(self.running_cues)>512:raise ValueError("Prepared track capacity reached (512)")
         self.prepare_queue=[Path(p) for p in paths]
-        self.start_next_prepare()
-        raise ValueError(f"Preparing {len(paths)} WAVs; press Enter (or Load) when ready")
+        self.prepare_confirm=None
+        e=self.binding_editor
+        if self.tab==2 and e is not None and e.binding and e.pending and e.field is None and self.model.focus=="window":
+            # This is the user's already-confirmed assignment, not playback.
+            self.prepare_confirm=(e,frozenset(e.selected),tuple(e.pending),e.free,e.stop)
+        try:self.start_next_prepare()
+        except (ValueError,RuntimeError,OSError):
+            self.prepare_confirm=None;self.prepare_queue.clear()
+            raise
+        raise ValueError(f"Preparing {len(paths)} WAVs; "+("assignment follows when ready" if self.prepare_confirm else "press Enter (or Load) when ready"))
 
     def poll_preparation(self,now):
         if self.prepare_current is None or now<self.prepare_poll_at:return False
@@ -196,16 +205,22 @@ class Workspace:
             if self.prepare_queue:
                 try:self.start_next_prepare()
                 except (ValueError,RuntimeError) as exc:
-                    self.prepare_queue.clear()
+                    self.prepare_queue.clear();self.prepare_confirm=None
                     if e is not None:e.message=display(exc)[:120]
                     return True
                 if e is not None:e.message="Preparing next WAV; remaining "+str(len(self.prepare_queue)+1)
-            elif e is not None:e.message="Prepared; Enter confirms (or Load saved bindings)"
+            else:
+                confirmed,self.prepare_confirm=self.prepare_confirm,None
+                if (e is not None and confirmed is not None and self.tab==2 and self.model.focus=="window"
+                        and e.binding and e.field is None and confirmed==(e,frozenset(e.selected),tuple(e.pending),e.free,e.stop)):
+                    e.handle("ENTER")
+                    self.sync_capture()
+                elif e is not None:e.message="Prepared; Enter confirms (or Load saved bindings)"
         elif result.startswith(f"ERROR prepare {n}:"):
-            self.prepare_queue.clear()
+            self.prepare_queue.clear();self.prepare_confirm=None
             if e is not None:e.message=display(result)[:120]
         else:
-            self.prepare_queue.clear()
+            self.prepare_queue.clear();self.prepare_confirm=None
             self.model.terminated=True
             raise RuntimeError("Unexpected preparation reply; closing session")
         return True
@@ -269,7 +284,8 @@ class Workspace:
         e=self.binding_editor
         selection=(frozenset(e.selected),e.free,e.field,self.model.focus) if self.tab==2 and e is not None and e.binding and e.selected else None
         if selection==self.capture_selection:return
-        if self.prepare_current is not None:self.prepare_queue.clear()
+        if self.prepare_current is not None:
+            self.prepare_queue.clear();self.prepare_confirm=None
         # A failed acknowledgement is fatal, never fall back to playback.
         mode="on" if selection is not None else "off"
         if protocol.request("capture "+mode,timeout_seconds=.5)!="OK capture "+mode:
@@ -336,7 +352,7 @@ class Workspace:
         next_tab=index%len(TABS)
         if self.tab==2 and next_tab!=2 and self.binding_editor is not None:
             self.binding_editor.action("clear")
-            self.prepare_queue.clear()
+            self.prepare_queue.clear();self.prepare_confirm=None
         self.tab=next_tab
         self.scroll=0
         if self.tab==2 and self.binding_editor is None:

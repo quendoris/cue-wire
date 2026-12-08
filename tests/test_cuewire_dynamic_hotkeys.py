@@ -256,6 +256,20 @@ class DynamicHotkeysTests(unittest.TestCase):
         release.assert_called_once_with(args[-1])
         cleanup.assert_called_once()
 
+    def test_guardian_reaps_remaining_owned_scope_after_normal_exit(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(session,"socket_path",return_value=Path(temp)/"cuewire-v0.1.sock"), \
+             patch.object(session,"refuse_existing"),patch.object(h,"require_lua"), \
+             patch.object(k,"read_profile",return_value=k.defaults()), \
+             patch.object(h,"bindings",return_value=[]),patch.object(session,"TTYGuardian"), \
+             patch.object(session,"scope_active",return_value=True), \
+             patch.object(session,"scope_marked",return_value=True), \
+             patch.object(session.subprocess,"run",return_value=subprocess.CompletedProcess([],0)), \
+             patch.object(session,"command",return_value=subprocess.CompletedProcess([],0)) as command, \
+             patch.object(h,"release"),patch.object(h,"clean_stale_socket"):
+            self.assertEqual(session.run_with_hotkeys(["systemd-run"]),0)
+            command.assert_called_once_with(["systemctl","--user","kill","--kill-whom=cgroup","--signal=SIGKILL",session.SCOPE],timeout=2.0)
+
     def test_outer_guardian_cleanup_failure_is_not_success(self):
         with tempfile.TemporaryDirectory() as temp, \
              patch.object(session,"socket_path",return_value=Path(temp)/"cuewire-v0.1.sock"), \

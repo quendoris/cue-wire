@@ -2,6 +2,9 @@
 //! All effects are in main.rs; no shell or default-device changes.
 pub mod mixer;
 
+pub const MAX_TRACKS: usize = 512;
+pub const MAX_GROUP_MAP: usize = 32768;
+
 use std::collections::BTreeMap;
 use std::path::{Path,PathBuf};
 
@@ -28,7 +31,7 @@ Voice DSP and global Hyprland key bindings are NOT implemented in this slice.
 pub struct Config {
     pub mic: String,
     pub monitor: String,
-    pub cues: BTreeMap<u8,PathBuf>,
+    pub cues: BTreeMap<u16,PathBuf>,
     pub latency_ms:u32,
 }
 
@@ -36,7 +39,7 @@ pub struct Config {
 pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), RunPcmNormalized(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u8), Toggle(u8), Tap(u8), Hotkey(u8,bool,String), Capture(bool), CapturePoll, GroupMap(Vec<(Vec<String>,Vec<u8>)>), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u8>) }
+pub enum Control { Play(u16), Toggle(u16), Tap(u16), Hotkey(u16,bool,String), Capture(bool), CapturePoll, GroupMap(Vec<(Vec<String>,Vec<u16>)>), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u16>) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -52,11 +55,11 @@ pub fn valid_node(node:&str)->bool {
 
 // Compact, bounded map of registered chords to pre-analyzed legacy slots.
 // A single chord may not also prefix a two-chord gesture.
-pub fn parse_group_map(raw:&str)->Result<Vec<(Vec<String>,Vec<u8>)>,String>{
+pub fn parse_group_map(raw:&str)->Result<Vec<(Vec<String>,Vec<u16>)>,String>{
     if raw=="-"{return Ok(Vec::new());}
-    if raw.len()>2048{return Err("group map too long".into());}
-    let mut out:Vec<(Vec<String>,Vec<u8>)>=Vec::new();
-    let mut used=[false;10];
+    if raw.len()>MAX_GROUP_MAP{return Err("group map too long".into());}
+    let mut out:Vec<(Vec<String>,Vec<u16>)>=Vec::new();
+    let mut used=[false;MAX_TRACKS];
     for item in raw.split('|'){
         let (gesture,slots)=item.split_once('=').ok_or("invalid group map")?;
         let seq:Vec<String>=gesture.split(',').map(str::to_string).collect();
@@ -69,15 +72,15 @@ pub fn parse_group_map(raw:&str)->Result<Vec<(Vec<String>,Vec<u8>)>,String>{
             return Err("ambiguous group gesture".into());
         }
         let mut ids=Vec::new();
-        for b in slots.bytes(){
-            if !b.is_ascii_digit(){return Err("invalid group slot".into());}
-            let n=b-b'0';
+        for v in slots.split(','){
+            let n=v.parse::<u16>().map_err(|_|"invalid group track ID")?;
+            if usize::from(n)>=MAX_TRACKS || n.to_string()!=v{return Err("invalid group track ID".into());}
             if used[n as usize]{return Err("duplicate group slot".into());}
             used[n as usize]=true;ids.push(n);
         }
         if ids.is_empty(){return Err("empty group".into());}
         out.push((seq,ids));
-        if out.len()>10{return Err("too many prepared groups".into());}
+        if out.len()>100{return Err("too many prepared groups".into());}
     }
     Ok(out)
 }
@@ -86,8 +89,8 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
     match parts {
         [s] if s=="normalization"=>Ok(Control::Normalization(None)),
         [s,n] if s=="normalization"=>{
-            let id=n.parse::<u8>().map_err(|_|"normalization needs slot 0..9")?;
-            if id>9{return Err("normalization needs slot 0..9".into());}
+            let id=n.parse::<u16>().map_err(|_|"normalization needs track ID 0..511")?;
+            if usize::from(id)>=MAX_TRACKS || id.to_string()!=*n{return Err("normalization needs track ID 0..511".into());}
             Ok(Control::Normalization(Some(id)))
         },
         [s] if s=="gains"=>Ok(Control::Gains),
@@ -102,7 +105,7 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
         [s] if s=="capture-poll"=>Ok(Control::CapturePoll),
         [s,v] if s=="capture" && (v=="on" || v=="off")=>Ok(Control::Capture(v=="on")),
         [s,n,mode,chord] if s=="hotkey"=>{
-            let id=n.parse::<u8>().map_err(|_|"invalid hotkey slot")?;
+            let id=n.parse::<u16>().map_err(|_|"invalid hotkey slot")?;
             if n.len()!=1 || id>9 || (mode!="single" && mode!="double") ||
                chord.is_empty() || chord.len()>80 ||
                !chord.bytes().all(|c|c.is_ascii_alphanumeric() || c==b'_' || c==b'+'){
@@ -115,7 +118,7 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
         [s] if s=="quit"=>Ok(Control::Quit),
         [s] if s=="help"=>Ok(Control::Help),
         [s,n] if s=="play" || s=="toggle" || s=="tap"=>{
-            let id=n.parse::<u8>().map_err(|_|"play needs integer 0..9".to_string())?;
+            let id=n.parse::<u16>().map_err(|_|"play needs integer 0..9".to_string())?;
             if id>9 {return Err("play needs integer 0..9".into());}
             Ok(if s=="play" { Control::Play(id) } else if s=="tap" { Control::Tap(id) } else { Control::Toggle(id) })
         }
@@ -145,9 +148,9 @@ pub fn parse(args:&[String])->Result<Action,String>{
                     "--monitor"=>{if monitor.replace(val.clone()).is_some(){return Err("duplicate --monitor".into());}}
                     "--cue"=>{
                         let(n,path)=val.split_once('=').ok_or("cue needs N=FILE")?;
-                        let id=n.parse::<u8>().map_err(|_|"cue id needs 0..9")?;
-                        if id>9||path.is_empty(){
-                            return Err("cue needs nonempty N=FILE with N in 0..9".into());
+                        let id=n.parse::<u16>().map_err(|_|"track ID needs 0..511")?;
+                        if usize::from(id)>=MAX_TRACKS || id.to_string()!=n || path.is_empty(){
+                            return Err("cue needs nonempty N=FILE with N in 0..511".into());
                         }
                         if cues.insert(id,PathBuf::from(path)).is_some(){
                             return Err(format!("duplicate cue {id}"));
@@ -245,6 +248,14 @@ mod tests{
         }
     }
 
+    #[test] fn group_track_ids_are_decimal_and_bounded(){
+        assert_eq!(parse_group_map("KP_1=0,10,511").unwrap(),vec![(vec!["KP_1".to_string()],vec![0,10,511])]);
+        for invalid in ["KP_1=512","KP_1=01","KP_1=1,1","KP_1=0,","KP_1=10|KP_2=10"]{
+            assert!(parse_group_map(invalid).is_err(),"{invalid}");
+        }
+        let slots=(0..MAX_TRACKS).map(|n|n.to_string()).collect::<Vec<_>>().join(",");
+        assert_eq!(parse_group_map(&format!("KP_1={slots}")).unwrap()[0].1.len(),MAX_TRACKS);
+    }
     #[test] fn parses_user_config(){
         let Action::Run(c)=parse(&a(&[
             "run","--mic","alsa_input.usb-mic","--monitor","bluez_output.headset.1",
@@ -320,7 +331,8 @@ mod tests{
         assert!(matches!(parse(&a(&["run-pcm-normalized","--mic","a","--monitor","b","--cue","4=x"])),Ok(Action::RunPcmNormalized(_))));
         assert_eq!(parse_control(&a(&["normalization"])),Ok(Control::Normalization(None)));
         assert_eq!(parse_control(&a(&["normalization","4"])),Ok(Control::Normalization(Some(4))));
-        assert!(parse_control(&a(&["normalization","10"])).is_err());
+        assert_eq!(parse_control(&a(&["normalization","511"])),Ok(Control::Normalization(Some(511))));
+        assert!(parse_control(&a(&["normalization","512"])).is_err());
         assert!(parse_control(&a(&["normalization","4","extra"])).is_err());
     }
     #[test] fn rejects_out_of_range_latency(){

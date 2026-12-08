@@ -105,6 +105,7 @@ class Workspace:
         self.library_loaded=False
         self.binding_editor=None
         self.capture_selection=None
+        self.free_chords=set()
         self.capture_poll_at=0.0
         # Only the managed launcher knows the exact paths given to Rust.
         # Do not infer active filenames from an edited next-session profile.
@@ -147,33 +148,42 @@ class Workspace:
     def activate_groups(self,groups,stop)->None:
         # This checkpoint uses only the already prepared exact cue paths.
         # Do not run FFmpeg or scan files on the audio processing thread.
-        from cuewire_dynamic_hotkeys import bindings,verification,desired,PREFIX,invocation
+        from cuewire_dynamic_hotkeys import bindings,verification,desired,PREFIX,invocation,extend_free,FreeMutationError
         invocation()
         mapping=keymap.read_profile()
         rows=bindings()
         tokens={str(row.get("description",""))[len(PREFIX):].split(" ",1)[0]
                 for row in rows if str(row.get("description","")).startswith(PREFIX)}
-        if len(tokens)!=1 or verification(mapping,next(iter(tokens)),rows):
+        if len(tokens)!=1 or verification(mapping,next(iter(tokens)),rows,self.free_chords):
             raise ValueError("Managed registrations changed; restart before applying groups")
         active=desired(mapping)
         if active.get("stop")!=stop:
             raise ValueError("Stop key change needs legacy bind stop + session restart")
         allowed={v for a,v in active.items() if a.startswith("cue:")}
+        extra={c for g in groups for c in g["gesture"] if c not in allowed}
+        if extra and (self.binding_editor is None or not self.binding_editor.free):
+            raise ValueError("Chord not registered; enable free to assign extra chords")
         paths={str(p):n for n,p in self.running_cues.items()}
         encoded=[]
         for g in groups:
-            if any(c not in allowed for c in g["gesture"]):
-                raise ValueError("Chord not registered; configure managed keymap first")
             if any(p not in paths for p in g["tracks"]):
                 raise ValueError("Track not prepared: add via Library, save library, restart")
             encoded.append(",".join(c.replace(" ","") for c in g["gesture"])+"="+
                            ",".join(str(paths[p]) for p in g["tracks"]))
+        previous=set(self.free_chords)
+        if extra-self.free_chords:
+            try:
+                self.free_chords=extend_free(mapping,next(iter(tokens)),self.free_chords,extra,rows)
+            except FreeMutationError:
+                self.model.terminated=True
+                raise
         try:
             result=protocol.request("group-map "+("|".join(encoded) or "-"),timeout_seconds=.5)
         except protocol.ConsoleError as exc:
             self.model.terminated=True
             raise ValueError("Uncertain group-map acknowledgement; closing session") from exc
         if result!="OK groups applied":
+            if previous!=self.free_chords:self.model.terminated=True
             raise ValueError("Engine rejected group map: "+display(result)[:80])
 
     def setup_editor(self,editor):

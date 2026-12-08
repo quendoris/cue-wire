@@ -63,7 +63,7 @@ def chord(value,free):
 
 def sequence(value,free,stop=False):
     seq=tuple(chord(v.strip(),free) for v in value.split(","))
-    if len(seq)!=(1 if stop else 2):raise ValueError("Stop needs one chord; music needs two successive chords")
+    if len(seq) not in ((1,) if stop else (1,2)):raise ValueError("Use one or two chords; stop needs one")
     return seq
 
 
@@ -78,12 +78,12 @@ def validate(groups,stop,free):
     seen=[];files=set();out=[]
     for g in groups:
         if not isinstance(g,dict) or set(g)!={"gesture","tracks"}:raise ValueError("Invalid group")
-        if not isinstance(g["gesture"],list) or len(g["gesture"])!=2 or not all(isinstance(v,str) for v in g["gesture"]):
+        if not isinstance(g["gesture"],list) or len(g["gesture"]) not in (1,2) or not all(isinstance(v,str) for v in g["gesture"]):
             raise ValueError("Invalid gesture")
         seq=sequence(",".join(g["gesture"]),free)
         if any(overlaps(stop,c) for c in seq):raise ValueError("Gesture conflicts with immediate stop")
         if any(all(overlaps(x,y) for x,y in zip(seq,p)) for p in seen):
-            raise ValueError("Gesture already assigned")
+            raise ValueError("Gesture conflicts with an existing gesture or its prefix")
         tracks=g["tracks"]
         if not isinstance(tracks,list) or not 1<=len(tracks)<=LIMIT:raise ValueError("Invalid track group")
         for p in tracks:
@@ -118,6 +118,8 @@ def load():
 class Editor:
     def __init__(self,folder=None,free=False,*,allow_io=True):
         self.allow_io=allow_io;self.loaded=False
+        self.activate=None
+        self.active_groups=[]
         self.folder=None;self.dirs=[];self.files=[];self.meta={}
         self.keypad_present=keypad_present() if allow_io else None
         free=free or self.keypad_present is False
@@ -167,16 +169,15 @@ class Editor:
         if tracks<=self.selected:self.selected-=tracks
         else:self.selected|=tracks
         self.pending=[];self.binding=bool(self.selected)
-        self.message="Selected: press two registered keys or click keypad" if self.binding else "Playback mode"
+        self.message="Selected: press 1-2 keys, then Enter" if self.binding else "Playback mode"
 
     def captured(self,ch):
         if not self.binding or not self.selected:return
         c=chord(ch,self.free)
         if c==self.stop:raise ValueError("Stop is protected")
+        if len(self.pending)>=2:raise ValueError("Press Enter to confirm, or Esc to cancel")
         self.pending.append(c)
-        if len(self.pending)==2:
-            seq=self.pending;self.pending=[]
-            self.assign(seq)
+        self.message="Enter confirms / Esc cancels"
 
     def assign(self,seq):
         if not self.selected:raise ValueError("Select at least one track")
@@ -187,9 +188,21 @@ class Editor:
             if old & selected and not old<=selected:raise ValueError("Select whole existing group before replacing")
             if not old<=selected:remaining.append(g)
         remaining.append({"gesture":list(seq),"tracks":sorted(selected)})
-        self.groups,self.stop=validate(remaining,self.stop,self.free)
-        self.selected.clear();self.binding=False;self.pending=[];self.dirty=True
-        self.message="Group staged; Save draft does not activate hotkeys"
+        groups,stop=validate(remaining,self.stop,self.free)
+        self.commit(groups,stop)
+        self.selected.clear();self.binding=False;self.pending=[]
+
+    def commit(self,groups,stop):
+        if self.activate is not None:
+            self.activate(groups,stop)
+            self.active_groups=list(groups)
+        self.groups,self.stop=groups,stop
+        self.dirty=True
+        self.message="Active / unsaved" if self.activate is not None else "Draft staged; not active"
+
+    def confirm(self):
+        if not self.pending:raise ValueError("Press a key before Enter")
+        self.assign(tuple(self.pending))
 
     def action(self,name):
         if name=="directory":self.field="directory";self.text=str(self.folder or "")
@@ -203,7 +216,7 @@ class Editor:
         elif name=="assign":
             if not self.selected:raise ValueError("Select tracks first")
             self.binding=True;self.pending=[]
-            self.message="Press two registered keys or click keypad"
+            self.message="Press 1-2 keys, then Enter"
         elif name=="chord":
             if not self.free:raise ValueError("Use binds --free for expanded chords")
             self.field="gesture";self.text=""
@@ -213,7 +226,7 @@ class Editor:
             if not self.loaded and (PROFILE.exists() or PROFILE.is_symlink()):
                 raise ValueError("Existing draft: load it explicitly before editing")
             save(self.groups,self.stop,self.free);self.loaded=True;self.dirty=False
-            self.message="Draft saved; not active"
+            self.message="Saved local bindings" if self.groups==self.active_groups else "Draft saved; not active"
         elif name=="load":
             if not self.allow_io:raise ValueError("Demo: no profile reads")
             if self.dirty:raise ValueError("Save or discard changes first")
@@ -223,8 +236,9 @@ class Editor:
         elif name=="unbind":
             selected={str(p) for p in self.selected}
             new=[g for g in self.groups if not set(g["tracks"])<=selected]
-            if new!=self.groups:self.groups=new;self.dirty=True
+            if new!=self.groups:self.commit(new,self.stop)
             self.selected.clear();self.binding=False;self.pending=[]
+        elif name=="apply":self.commit(self.groups,self.stop)
         elif name=="clear":self.selected.clear();self.binding=False;self.pending=[]
 
     def keypad(self,n):
@@ -242,9 +256,9 @@ class Editor:
                     field=self.field;value=self.text;self.field=None
                     if field=="directory":self.open(value)
                     elif field=="search":self.search=value;self.offset=self.cursor=0
-                    elif field=="gesture":self.assign(sequence(value,self.free))
+                    elif field=="gesture":self.pending=list(sequence(value,self.free));self.message="Enter confirms"
                     elif field=="stop":
-                        self.groups,self.stop=validate(self.groups,value,self.free);self.dirty=True
+                        groups,stop=validate(self.groups,value,self.free);self.commit(groups,stop)
                 elif len(key)==1 and key.isprintable() and len(self.text)<4096:self.text+=key
                 return False
             if key=="ESC":
@@ -279,7 +293,8 @@ class Editor:
                 self.cursor=max(0,min(max(0,len(items)-1),self.cursor+step))
                 self.offset=min(self.offset,self.cursor)
                 if self.cursor>=self.offset+getattr(self,"capacity",2):self.offset=self.cursor-getattr(self,"capacity",2)+1
-            elif key in ("ENTER"," ") and self.items():self.select(self.items()[self.cursor][0])
+            elif key=="ENTER" and self.binding:self.confirm()
+            elif key==" " and self.items():self.select(self.items()[self.cursor][0])
             elif key in ("a","s","d","/"):
                 self.action({"a":"assign","s":"save","d":"directory","/":"search"}[key])
         except (OSError,ValueError,RuntimeError) as e:self.message=str(e)[:160]
@@ -343,7 +358,7 @@ def paint(e,canvas):
         if stride>1 and len(tracks)>1:canvas.write(xx,yy+1,f"Random group: {len(tracks)} tracks",color,maxlen=cw-1)
         elif e.layout==1 and i is None:canvas.write(w-18,yy,str(e.meta.get(tracks[0],(0,0))[0])+" B",ui.MUTED,maxlen=15)
     x=3
-    for label,a in (("[Unbind]","unbind"),("[Clear]","clear"),("[Stop key]","stop"),("[Save draft]","save")):
+    for label,a in (("[Unbind]","unbind"),("[Clear]","clear"),("[Stop key]","stop"),("[Save]","save"),("[Apply]","apply")):
         target(x,h-6,len(label),1,label,"action",a,ui.SITE_ACCENT);x+=len(label)+1
     target(x,h-6,6,1,"[free]","action","free",(105,162,244) if e.free else ui.MUTED,e.free)
     if e.free:target(x+7,h-6,7,1,"[Chord]","action","chord",ui.SITE_ACCENT)
@@ -352,5 +367,5 @@ def paint(e,canvas):
         target(x,h-4,3,1,"["+n+"]","key",n,ui.SITE_ACCENT if e.binding else ui.MUTED);x+=4
     canvas.write(x+1,h-4,"Stop: "+e.stop,ui.MUTED,maxlen=w-x-3)
     canvas.write(3,h-3,display(e.message),ui.MUTED,maxlen=w-6)
-    label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending) if e.binding else "Click tracks / Space select / a assign / s save / : command")
+    label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending)+"  | Enter confirms" if e.binding else "Click tracks / Space select / Enter command / s save")
     canvas.write(3,h-2,display(label),ui.SITE_ACCENT,maxlen=w-6)

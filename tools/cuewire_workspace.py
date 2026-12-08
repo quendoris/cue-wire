@@ -367,7 +367,7 @@ class Workspace:
             if key=="ENTER" and not m.waiting_quit:
                 entered=m.command.strip()
                 if self.command(entered):
-                    m.command=""
+                    m.command="";m.command_tail=0
                     return
                 ui.apply_key(m,key)
                 if entered=="keys" or entered.startswith(("keys ","bind ","unbind ")):
@@ -379,7 +379,7 @@ class Workspace:
             self.switch(self.tab+(1 if key=="TAB" else -1))
             return
         if self.tab==2 and self.binding_editor is not None:
-            if key==":" and self.binding_editor.field is None:
+            if key in (":",) and self.binding_editor.field is None:
                 ui.apply_key(m,key)
             elif self.binding_editor.handle(key):
                 self.binding_editor=None

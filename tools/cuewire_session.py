@@ -277,7 +277,7 @@ def stop_engine(child:subprocess.Popen)->None:
 
 
 def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
-               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False)->int:
+               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False,acoustic_child=None)->int:
     """Start supervisor and TUI IN THE SAME verified transient cgroup."""
     if not scope_active() or not scope_marked():
         raise SessionError("Refusing direct unscoped internal run")
@@ -319,7 +319,7 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
             try:
                 return cuewire_tui.run_demo(no_motion=no_motion,mono=mono,
                                             live=True,managed=True,workspace=True,
-                                            cues=tuple(cues),engine_alive=lambda:child.poll() is None)
+                                            cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None))
             except RuntimeError:
                 if child.poll() is not None:
                     end=os.lseek(logfd,0,os.SEEK_END)
@@ -439,10 +439,17 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--hotkeys-token",help=argparse.SUPPRESS)
     ap.add_argument("--pcm",action="store_true",help="experimental M8 PCM transport; requires managed hotkeys and workspace")
     ap.add_argument("--normalize",action="store_true",help="measure configured tracks and use fixed per-track gain; requires PCM")
+    ap.add_argument("--acoustic",action="store_true",help="explicit F preprocessing inside the managed PCM session")
+    ap.add_argument("--acoustic-python",help="absolute path to tested voice-lab Python")
+    ap.add_argument("--acoustic-bridge",help="path to tested native v3 bridge")
     ap.add_argument("--replace-profile",action="store_true",
                     help="allow explicit overwrite only together with --configure")
     a=ap.parse_args(argv)
     try:
+        if a.acoustic and (not a.pcm or not (a.run or a.inside_scope) or not a.acoustic_python or not a.acoustic_bridge):
+            raise SessionError("--acoustic requires managed PCM run and explicit Python and bridge paths")
+        if not a.acoustic and (a.acoustic_python or a.acoustic_bridge):
+            raise SessionError("Acoustic paths require --acoustic")
         if a.normalize and not a.pcm:
             raise SessionError("--normalize requires --pcm")
         if a.pcm and not (a.workspace and ((a.run and a.hotkeys) or (a.inside_scope and a.hotkeys_token))):
@@ -486,6 +493,11 @@ def main(argv:list[str]|None=None)->int:
             if not cues:
                 raise SessionError("No cues configured; use --configure --cue N=/absolute/audio.wav")
             mic,monitor=resolve_nodes(a.mic,a.monitor)
+            if a.acoustic:
+                import cuewire_acoustic_session as acoustic
+                with acoustic.launch(mic,a.acoustic_python,a.acoustic_bridge) as worker:
+                    return run_inside(acoustic.SOURCE,monitor,cues,a.latency_ms,a.no_motion,a.mono,
+                                      workspace=True,pcm=True,normalize=a.normalize,acoustic_child=worker)
             if a.pcm:
                 if a.normalize:
                     return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,normalize=True)
@@ -510,6 +522,9 @@ def main(argv:list[str]|None=None)->int:
         if a.workspace:args.append("--workspace")
         if a.pcm:args.append("--pcm")
         if a.normalize:args.append("--normalize")
+        if a.acoustic:
+            args.extend(["--acoustic","--acoustic-python",a.acoustic_python,
+                         "--acoustic-bridge",str(Path(a.acoustic_bridge).resolve())])
         # Entire engine + TUI belong to the same emergency cgroup.
         # The invoker stays outside and does not modify other processes.
         if a.hotkeys:

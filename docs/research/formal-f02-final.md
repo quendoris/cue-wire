@@ -43,3 +43,19 @@ No claim of a fully verified sound processor. In particular the
 spectral F and mixer float path are outside the formal range proof.
 A later compact mask/mixer contract is only warranted if tied to the
 actual used formulas and not confused with IEEE-754 or audio quality.
+
+## F02.3 first operator run and F02.3a repair
+
+At `c5d764557ca48958dfe108ac7cdc30228c4590da`, the operator screenshot shows the ring gate at 23/23 and
+12/18 empty dependency sets in the final module. The previous strict
+modules precede the final module and remain unchanged. Two rewrite failures
+were reported: consumeDry_good (projection of consumeDry not reduced)
+and correct_zero_gain (match on some not reduced). Four downstream
+proofs depend on the first failed declaration through action_good.
+Six final declarations report sorryAx; no other axiom dependencies were
+reported. These are elaboration errors, not counterexamples.
+F02.3a explicitly changes the hypothesis/goal to its definitionally equal
+form and uses equality transport with the accepted blend_zero theorem.
+No definitions, hypotheses, theorem statements, audit gates or runtime
+sources changed. New kernel run pending. Evidence is operator-supplied,
+not an independent execution.

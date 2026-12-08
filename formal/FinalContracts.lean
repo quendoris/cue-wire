@@ -101,6 +101,7 @@ theorem consumeDry_good (raw wet : Nat → Nat) (m : Machine)
     discard_preserves _ _ _ _ _ _ (Nat.le_add_right _ _) h.rawExact,
     h.wetExact, h.gainBound, ?_⟩
   intro hp
+  change 0 < m.gain at hp
   rw [no_wet_gain_zero raw wet m h hn] at hp
   exact False.elim (Nat.lt_irrefl 0 hp)
 
@@ -150,7 +151,10 @@ theorem correct_zero_gain (raw wet : Nat → Nat) (e : Sample)
   unfold ideal
   cases he : e.event.wetCoordinate with
   | none => rfl
-  | some w => rw [hz, blend_zero]
+  | some w =>
+    change blend (raw e.event.coordinate) (wet w) e.gain = raw e.event.coordinate
+    exact (congrArg (fun g : Nat => blend (raw e.event.coordinate) (wet w) g) hz).trans
+      (blend_zero (raw e.event.coordinate) (wet w))
 
 theorem correct_pcm_range (raw wet : Nat → Nat) (e : Sample)
     (h : Correct raw wet e)

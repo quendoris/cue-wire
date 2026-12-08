@@ -464,6 +464,9 @@ class Workspace:
                     m.add("Gain control unavailable in the current live engine")
                 return
             if key in "0123456789" and len(key)==1:
+                if self.live and m.managed:
+                    m.add("Use assigned global NumPad gesture; no implicit slot playback")
+                    return
                 self.last_press=int(key)
                 self.press_until=time.monotonic()+.35
                 m.execute("toggle "+key)
@@ -683,8 +686,25 @@ def paint(work:Workspace,width:int,height:int,seconds:float=0.0):
     canvas.write(left,hint_y,hint,ui.MUTED,maxlen=left_width)
     if work.live and available and hint_y+1<=interior_bottom:
         canvas.write(left,hint_y+1,f"PCM clock {work.pcm_gains.clock} | cue underruns {work.pcm_gains.underruns}",ui.MUTED,maxlen=left_width)
-    canvas.write(right,area.y+1,"NUMPAD / CUE STATE",ui.SITE_ACCENT,True,maxlen=right_width)
     active=cue_number(m)
+    if work.live and m.managed:
+        canvas.write(right,area.y+1,"NOW PLAYING",ui.SITE_ACCENT,True,maxlen=right_width)
+        path=work.running_cues.get(active)
+        track=path.name if path else "No active cue" if active is None else "Track name unavailable"
+        if not m.report.connected:track="Disconnected"
+        lines=textwrap.wrap(display(track),width=max(1,right_width))
+        for i,line in enumerate(lines[:max(0,interior_bottom-area.y-3)]):
+            canvas.write(right,area.y+3+i,line,ui.TEXT,maxlen=right_width)
+        y=area.y+4+len(lines)
+        if path and work.binding_editor is not None:
+            for group in work.binding_editor.active_groups:
+                if str(path) in group["tracks"]:
+                    canvas.write(right,y,"Assigned: "+", ".join(group["gesture"]),ui.MUTED,maxlen=right_width)
+                    y+=1;break
+        if y+1<=interior_bottom:
+            canvas.write(right,y+1,"Bindings: choose your own gestures",ui.MUTED,maxlen=right_width)
+        return canvas,geo
+    canvas.write(right,area.y+1,"NUMPAD / CUE STATE",ui.SITE_ACCENT,True,maxlen=right_width)
     big=key_w>0
     # Center the keypad within its allocated column, including wide zero.
     keypad_w=3*key_w+4 if big else 13

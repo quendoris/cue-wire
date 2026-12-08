@@ -168,7 +168,7 @@ class Workspace:
         result=self.prepare_request(f"prepare-track {n} {raw.hex()}")
         if result!=f"OK preparing {n}":
             self.prepare_queue.clear()
-            if not result.startswith("ERROR "):self.model.terminated=True
+            if not result.startswith("ERROR ") or result=="ERROR request timed out":self.model.terminated=True
             raise ValueError("Preparation refused: "+display(result)[:100])
         self.prepare_queue.pop(0)
         self.prepare_current=(n,track)
@@ -211,8 +211,8 @@ class Workspace:
         return True
 
     def activate_groups(self,groups,stop)->None:
-        # This checkpoint uses only the already prepared exact cue paths.
-        # Do not run FFmpeg or scan files on the audio processing thread.
+        # Activate only exact prepared paths. Unknown paths are queued
+        # for explicit live analysis; the old group map stays unchanged.
         from cuewire_dynamic_hotkeys import bindings,verification,desired,PREFIX,invocation,extend_free,trim_free,FreeMutationError
         invocation()
         mapping=keymap.read_profile()
@@ -251,7 +251,7 @@ class Workspace:
             self.model.terminated=True
             raise ValueError("Uncertain group-map acknowledgement; closing session") from exc
         if result!="OK groups applied":
-            if previous!=self.free_chords:self.model.terminated=True
+            if previous!=self.free_chords or result=="ERROR request timed out" or not result.startswith("ERROR "):self.model.terminated=True
             raise ValueError("Engine rejected group map: "+display(result)[:80])
         if self.free_chords-extra:
             try:self.free_chords=trim_free(mapping,next(iter(tokens)),self.free_chords,extra)

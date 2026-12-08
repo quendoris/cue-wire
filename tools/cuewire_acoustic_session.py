@@ -15,10 +15,15 @@ def props(row):
 
 
 def graph():
-    p=subprocess.run(["pw-dump"],stdin=subprocess.DEVNULL,capture_output=True,
-                     timeout=3,check=True)
-    if len(p.stdout)>8*1024*1024:raise RuntimeError("Acoustic graph too large")
-    return json.loads(p.stdout)
+    try:
+        p=subprocess.run(["pw-dump"],stdin=subprocess.DEVNULL,capture_output=True,
+                         timeout=3,check=True)
+        if len(p.stdout)>8*1024*1024:raise RuntimeError("Acoustic graph too large")
+        rows=json.loads(p.stdout)
+        if not isinstance(rows,list):raise RuntimeError("Invalid acoustic graph")
+        return rows
+    except (subprocess.SubprocessError,ValueError) as exc:
+        raise RuntimeError("Cannot inspect acoustic graph") from exc
 
 
 def own_nodes(rows,physical,owned_pids):
@@ -65,11 +70,11 @@ def launch(mic,python,bridge):
     python=Path(python).expanduser()
     bridge=Path(bridge).resolve(strict=True)
     if not python.is_absolute() or not python.is_file() or not os.access(python,os.X_OK):
-        raise ValueError("Explicit executable acoustic Python path required")
+        raise RuntimeError("Explicit executable acoustic Python path required")
     if not bridge.is_file() or not os.access(bridge,os.X_OK):
         raise ValueError("Explicit executable acoustic bridge required")
     if not mic.startswith("alsa_input."):
-        raise ValueError("Acoustic mode requires a physical ALSA source")
+        raise RuntimeError("Acoustic mode requires a physical ALSA source")
     if any(props(r).get("node.name") in (SOURCE,CAPTURE) for r in graph()):
         raise RuntimeError("Existing F nodes; refusing takeover")
     fd=os.memfd_create("cuewire-acoustic-diagnostics",0)

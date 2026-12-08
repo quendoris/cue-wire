@@ -421,6 +421,17 @@ def run_with_hotkeys(args:list[str])->int:
             # this surviving foreground owner. No reload, no foreign unbind.
             for sig in prior:
                 signal.signal(sig,signal.SIG_IGN)
+            # A live analysis may have been interrupted during normal Rust
+            # shutdown. Never leave its nice/timeout/ffmpeg children behind.
+            try:
+                if scope_active():
+                    if not scope_marked():raise SessionError("Refusing cleanup of unmarked scope")
+                    killed=command(["systemctl","--user","kill","--kill-whom=cgroup",
+                                    "--signal=SIGKILL",SCOPE],timeout=2.0)
+                    if killed.returncode and scope_active():raise SessionError("Remaining scoped processes not killed")
+            except (SessionError,OSError) as exc:
+                print("[cuewire] SCOPE CLEANUP NOT VERIFIED: "+str(exc),file=sys.stderr)
+                outcome=2
             try:
                 hotkeys.release(token)
                 print("[cuewire] Temporary hotkeys released and checked")

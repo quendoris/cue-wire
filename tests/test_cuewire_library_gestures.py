@@ -52,7 +52,7 @@ class LibraryGestureTests(unittest.TestCase):
                 files=w.scan_wavs(str(music))
                 self.assertEqual([p.name for p in files],["a.WAV","B.wav"])
                 self.assertEqual(w.free_slots(files,{0:files[0]}),{1:files[1]})
-                self.assertEqual(w.free_slots(files,{i:files[0] for i in range(10)}),{})
+                self.assertEqual(w.free_slots(files,{i:files[0] for i in range(512)}),{})
                 profile.chmod(0o644)
                 with self.assertRaises(ValueError):w.read_folder()
 

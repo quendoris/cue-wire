@@ -11,6 +11,7 @@ import cuewire_tui as ui
 import cuewire_dynamic_hotkeys as h
 import cuewire_console as protocol
 import cuewire_keymap as k
+import cuewire_session as session
 
 class CaptureTests(unittest.TestCase):
     def test_selection_arms_and_enter_disarms(self):
@@ -107,6 +108,17 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(req.call_count,1)
         with self.assertRaises(ValueError):
             e.validate([{"gesture":["KP_4"],"tracks":["/a.wav"]},{"gesture":["KP_4","KP_7"],"tracks":["/b.wav"]}],"KP_Decimal",False)
+
+    def test_explicit_directory_preparation(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for name in ("B.wav","a.WAV"):
+                (folder/name).write_bytes(b"RIFF"+bytes(4)+b"WAVE"+bytes(40))
+            (folder/"link.wav").symlink_to(folder/"B.wav")
+            self.assertEqual(session.directory_cues(d),[f"0={folder/'a.WAV'}",f"1={folder/'B.wav'}"])
+            for i in range(9):
+                (folder/f"{i}.wav").write_bytes(b"RIFF"+bytes(4)+b"WAVE"+bytes(40))
+            with self.assertRaises(session.SessionError):session.directory_cues(d)
 
     def test_arrows_and_command_caret(self):
         reader=ui.KeyReader()

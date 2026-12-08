@@ -748,6 +748,10 @@ class KeyReader:
                 mapping={
                     b"\x1b[A":"UP",b"\x1b[B":"DOWN",
                     b"\x1b[C":"RIGHT",b"\x1b[D":"LEFT",
+                    b"\x1bOA":"UP",b"\x1bOB":"DOWN",
+                    b"\x1bOC":"RIGHT",b"\x1bOD":"LEFT",
+                    b"\x1b[1;2A":"UP",b"\x1b[1;2B":"DOWN",
+                    b"\x1b[1;2C":"RIGHT",b"\x1b[1;2D":"LEFT",
                     b"\x1b[Z":"BACKTAB",b"\x1bOa":"UP",
                     b"\x1bOb":"DOWN",b"\x1bOc":"RIGHT",b"\x1bOd":"LEFT",
                 }

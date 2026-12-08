@@ -4,6 +4,9 @@ import json
 import os
 from pathlib import Path
 import shlex
+import select
+import subprocess
+import time
 import stat
 import struct
 import cuewire_keymap as keys
@@ -15,6 +18,54 @@ COLORS=((184,204,165),(166,193,220),(218,180,204),(221,199,153))
 LAYOUTS=("List","Table","Tiles","Large")
 MODES=("Name","Name reverse","Size","Date")
 FILTERS=("All","Assigned","Unassigned")
+
+
+CLIPBOARD_LIMIT=4096
+CLIPBOARD_TIMEOUT=.4
+
+
+def clipboard_directory(raw):
+    """Decode a single absolute path, never shell-expand or execute it."""
+    if len(raw)>CLIPBOARD_LIMIT:return None
+    try:value=raw.decode("utf-8",errors="strict")
+    except UnicodeError:return None
+    # Accept one conventional line terminator, not multiple paths.
+    if value.endswith("\r\n"):value=value[:-2]
+    elif value.endswith("\n"):value=value[:-1]
+    if not value or not value.isprintable() or not Path(value).is_absolute():
+        return None
+    return value
+
+
+def read_clipboard_directory():
+    """One explicit Wayland clipboard read; bounded time, bytes and lifetime."""
+    deadline=time.monotonic()+CLIPBOARD_TIMEOUT
+    data=bytearray()
+    try:
+        child=subprocess.Popen(
+            ["wl-paste","--no-newline","--type","text/plain"],
+            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+    except OSError:return None
+    try:
+        fd=child.stdout.fileno()
+        while True:
+            remaining=deadline-time.monotonic()
+            if remaining<=0:return None
+            ready,_,_=select.select([fd],[],[],remaining)
+            if not ready:return None
+            chunk=os.read(fd,CLIPBOARD_LIMIT+1-len(data))
+            if not chunk:break
+            data.extend(chunk)
+            if len(data)>CLIPBOARD_LIMIT:return None
+        if child.wait(timeout=max(0.,deadline-time.monotonic()))!=0:return None
+        return clipboard_directory(bytes(data))
+    except (OSError,subprocess.TimeoutExpired):return None
+    finally:
+        if child.poll() is None:
+            try:child.kill()
+            except ProcessLookupError:pass
+        child.wait()
+        child.stdout.close()
 
 
 class ExistingProfile(ValueError):
@@ -242,6 +293,17 @@ class Editor:
         if not self.pending:raise ValueError("Press a key before Enter")
         self.assign(tuple(self.pending))
 
+    def click_directory(self):
+        # Keyboard 'd' remains manual; a left click explicitly requests paste.
+        self.action("directory")
+        if not self.allow_io:return
+        value=read_clipboard_directory()
+        if value is not None:
+            self.text=value
+            self.message="Clipboard path inserted; Enter opens / Esc cancels"
+        else:
+            self.message="No absolute text path in clipboard; edit manually"
+
     def action(self,name):
         if name=="directory":self.field="directory";self.text=str(self.folder or "")
         elif name=="search":self.field="search";self.text=self.search
@@ -328,7 +390,9 @@ class Editor:
                 if button&3: return False
                 for rect,kind,value in reversed(self.targets):
                     if rect.contains(x,y):
-                        if kind=="action":self.action(value)
+                        if kind=="action":
+                            if value=="directory" and button==0:self.click_directory()
+                            else:self.action(value)
                         elif kind=="dir":self.open(str(value))
                         elif kind=="track":self.select(value)
                         elif kind=="key":self.keypad(value)

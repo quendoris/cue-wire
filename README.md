@@ -2,7 +2,7 @@
 
 **Foreground-only, terminal-first PipeWire virtual microphone.** Written in Rust, using the PipeWire command-line tools on Arch Linux / Hyprland. No GUI, no daemon, no autostart, no permanent system configuration.
 
-**Current status:** v0.1 engineering preview, automated compilation and unit checks only. Real microphone/headphone audio has not yet been verified on the user's Arch machine. No denoising, reverb reduction, DSP gain/limiter or automatically registered Hyprland hotkeys in the foreground runtime. An opt-in NumPad/Super+C hotkey helper and isolated cgroup launcher now exist but require live hardware acceptance.
+**Current status on this development branch:** M9.6c pre-release preparation. M9.6b's live terminal workspace, keypad assignments and restart persistence were reported working on the author's Arch/Hyprland workstation on 2026-12-08. M9.6c adds optional explicit clipboard path insertion; its acceptance is pending. The historical engineering stages below retain their original scope. See [the pre-release overview and acceptance gates](docs/prerelease.md) for the current workflow.
 
 ## Graph
 
@@ -861,3 +861,13 @@ See [M7.6 dynamic hotkey lifecycle and recovery](docs/m7-dynamic-hotkeys.md).
   used unless explicit --cue arguments are supplied.
 - No autostart, new daemon, global settings mutation, or Git-tracked
   personal state. Restart and physical hotkey/cleanup checks are required.
+
+
+### M9.6c — explicit directory clipboard paste
+
+In the live Bindings browser, copy an absolute directory path and left-click
+Directory. The text is inserted into the editable field; Enter explicitly opens
+and saves the directory, Esc cancels. The keyboard shortcut d remains manual.
+Optional wl-clipboard (wl-paste) is used only on this click. Missing, invalid
+or unavailable clipboard data falls back to manual input. No clipboard history,
+polling, automatic playback, or shell evaluation.

@@ -112,6 +112,42 @@ class EditorTests(unittest.TestCase):
                 self.assertEqual(e.load()[0],[])
                 self.assertFalse(other.replace_pending)
 
+    def test_clipboard_path_validation(self):
+        self.assertEqual(e.clipboard_directory("/data/Моя музыка\n".encode()),"/data/Моя музыка")
+        self.assertEqual(e.clipboard_directory(b"/data/space "),"/data/space ")
+        for raw in (b"",b"relative",b"file:///data/a",b"/a\n/b",b"/a\x00",b"/\xff",b"/"+b"x"*4096):
+            self.assertIsNone(e.clipboard_directory(raw))
+
+    def test_directory_click_pastes_only_on_explicit_confirmation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);a=root/"a";a.mkdir();b=root/"Музыка B";b.mkdir()
+            ed=e.Editor(str(a))
+            e.paint(ed,ui.Canvas(100,25,0))
+            rect,_,_=next(t for t in ed.targets if t[1:]==("action","directory"))
+            with patch.object(e,"read_clipboard_directory",return_value=str(b)) as read:
+                ed.handle(f"MOUSE:0:{rect.x}:{rect.y}")
+                read.assert_called_once_with()
+                self.assertEqual(ed.folder,a)
+                self.assertEqual(ed.text,str(b))
+                ed.handle("ESC")
+                self.assertEqual(ed.folder,a)
+                ed.handle(f"MOUSE:0:{rect.x}:{rect.y}")
+                ed.handle("ENTER")
+                self.assertEqual(ed.folder,b)
+            with patch.object(e,"read_clipboard_directory",side_effect=AssertionError("manual path read clipboard")):
+                ed.action("directory")
+                self.assertEqual(ed.text,str(b))
+                demo=e.Editor(allow_io=False)
+                demo.click_directory()
+                self.assertEqual(demo.field,"directory")
+            with patch.object(e,"read_clipboard_directory",return_value=None):
+                ed.click_directory()
+                self.assertEqual(ed.text,str(b))
+
+    def test_missing_clipboard_provider_is_optional(self):
+        with patch.object(e.subprocess,"Popen",side_effect=FileNotFoundError):
+            self.assertIsNone(e.read_clipboard_directory())
+
     def test_mouse_fragmentation_and_interrupt(self):
         reader=ui.KeyReader()
         self.assertEqual(reader.feed(b"\x1b[<0;12;"),[])

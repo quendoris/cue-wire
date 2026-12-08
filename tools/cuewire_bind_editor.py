@@ -62,6 +62,7 @@ def options(command):
 def chord(value,free):
     c=keys.parse_key(value)
     if c.endswith(" x2"):raise ValueError("Use two successive keys instead of x2")
+    if c in ("CTRL + C","CTRL + D"):raise ValueError("Terminal exit chord is protected")
     if not free and c not in keys.KEYS:raise ValueError("NumPad only; use binds --free for other chords")
     return c
 

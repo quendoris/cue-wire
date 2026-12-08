@@ -259,6 +259,12 @@ mod tests{
         assert_eq!(parse_control(&a(&["play","0"])),Ok(Control::Play(0)));
         assert_eq!(parse_control(&a(&["toggle","4"])),Ok(Control::Toggle(4)));
         assert_eq!(parse_control(&a(&["tap","4"])),Ok(Control::Tap(4)));
+        assert_eq!(parse_control(&a(&["capture","on"])),Ok(Control::Capture(true)));
+        assert_eq!(parse_control(&a(&["capture","off"])),Ok(Control::Capture(false)));
+        assert_eq!(parse_control(&a(&["capture-poll"])),Ok(Control::CapturePoll));
+        assert_eq!(parse_control(&a(&["hotkey","4","single","KP_7"])),Ok(Control::Hotkey(4,false,"KP_7".into())));
+        assert!(parse_control(&a(&["hotkey","4","single","KP_7;quit"])).is_err());
+        assert!(parse_control(&a(&["capture","maybe"])).is_err());
         assert!(parse_control(&a(&["tap","10"])).is_err());
         assert!(parse_control(&a(&["toggle","10"])).is_err());
         assert!(parse_control(&a(&["play","10"])).is_err());

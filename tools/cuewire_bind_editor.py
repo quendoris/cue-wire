@@ -1,4 +1,4 @@
-"""Foreground binding browser: explicit directory reads and draft-only saves."""
+"""Foreground music-object browser: explicit reads and confirmed bindings."""
 from __future__ import annotations
 import json
 import os
@@ -14,6 +14,7 @@ LIMIT=512
 COLORS=((184,204,165),(166,193,220),(218,180,204),(221,199,153))
 LAYOUTS=("List","Table","Tiles","Large")
 MODES=("Name","Name reverse","Size","Date")
+FILTERS=("All","Assigned","Unassigned")
 
 
 def keypad_present():
@@ -124,7 +125,7 @@ class Editor:
         self.keypad_present=keypad_present() if allow_io else None
         free=free or self.keypad_present is False
         self.groups=[];self.stop="KP_Decimal";self.free=free
-        self.selected=set();self.search="";self.layout=0;self.sort=0
+        self.selected=set();self.search="";self.layout=0;self.sort=0;self.filter=0
         self.offset=0;self.tree_offset=0;self.cursor=0;self.targets=[]
         self.field=None;self.text="";self.pending=[];self.binding=False
         self.message="Choose Directory or use binds -d PATH. No automatic scan."
@@ -157,11 +158,14 @@ class Editor:
         groups={Path(p):i for i,g in enumerate(self.groups) for p in g["tracks"]}
         out=[];used=set()
         for p in order:
-            if self.search.casefold() not in p.name.casefold():continue
             i=groups.get(p)
-            if i is None:out.append(((p,),None))
+            if self.filter==1 and i is None:continue
+            if self.filter==2 and i is not None:continue
+            tracks=(p,) if i is None else tuple(Path(v) for v in self.groups[i]["tracks"])
+            if not any(self.search.casefold() in q.name.casefold() for q in tracks):continue
+            if i is None:out.append((tracks,None))
             elif i not in used:
-                used.add(i);out.append((tuple(Path(v) for v in self.groups[i]["tracks"]),i))
+                used.add(i);out.append((tracks,i))
         return out
 
     def select(self,tracks):
@@ -229,6 +233,10 @@ class Editor:
             new=not self.free
             validate(self.groups,self.stop,new)
             self.free=new;self.dirty=True;self.pending=[]
+        elif name=="filter":
+            self.filter=(self.filter+1)%len(FILTERS)
+            self.offset=self.cursor=0
+            self.action("clear")
         elif name=="layout":self.layout=(self.layout+1)%len(LAYOUTS);self.offset=0
         elif name=="sort":self.sort=(self.sort+1)%len(MODES);self.offset=0
         elif name=="assign":
@@ -245,7 +253,11 @@ class Editor:
             if self.dirty:raise ValueError("Save or discard changes first")
             g,s,f=load()
             if f and not self.free:raise ValueError("Open binds --free before loading free draft")
-            self.groups,self.stop=g,s;self.loaded=True;self.selected.clear();self.binding=False;self.pending=[];self.message="Draft loaded; not active"
+            if self.activate is not None:self.activate(g,s)
+            self.groups,self.stop=g,s;self.free=f or self.free;self.loaded=True
+            self.active_groups=list(g) if self.activate is not None else []
+            self.selected.clear();self.binding=False;self.pending=[]
+            self.message="Saved bindings restored" if self.activate is not None else "Draft loaded; not active"
         elif name=="unbind":
             selected={str(p) for p in self.selected}
             new=[g for g in self.groups if not set(g["tracks"])<=selected]
@@ -268,7 +280,7 @@ class Editor:
                 elif key=="ENTER":
                     field=self.field;value=self.text;self.field=None
                     if field=="directory":self.open(value)
-                    elif field=="search":self.search=value;self.offset=self.cursor=0
+                    elif field=="search":self.search=value;self.offset=self.cursor=0;self.action("clear")
                     elif field=="gesture":self.pending=list(sequence(value,self.free));self.message="Enter confirms"
                     elif field=="stop":
                         groups,stop=validate(self.groups,value,self.free);self.commit(groups,stop)
@@ -281,6 +293,7 @@ class Editor:
                     return False
                 return True
             if key=="q":return True
+            if key=="DELETE":self.action("unbind");return False
             if key.startswith("MOUSE:"):
                 _,button,x,y=key.split(":");x=int(x);y=int(y);button=int(button)
                 if button in (64,65):
@@ -308,8 +321,8 @@ class Editor:
                 if self.cursor>=self.offset+getattr(self,"capacity",2):self.offset=self.cursor-getattr(self,"capacity",2)+1
             elif key=="ENTER" and self.binding:self.confirm()
             elif key==" " and self.items():self.select(self.items()[self.cursor][0])
-            elif key in ("a","s","d","/"):
-                self.action({"a":"assign","s":"save","d":"directory","/":"search"}[key])
+            elif key in ("a","s","d","/","f"):
+                self.action({"a":"assign","s":"save","d":"directory","/":"search","f":"filter"}[key])
         except (OSError,ValueError,RuntimeError) as e:self.message=str(e)[:160]
         return False
 
@@ -342,13 +355,13 @@ def paint(e,canvas):
     heading_y=4 if compact else 7
     start_y=heading_y+1
     x=3
-    for label,a in (("["+LAYOUTS[e.layout]+"]","layout"),("[Sort: "+MODES[e.sort]+"]","sort"),("[Search]","search"),("[Load draft]","load")):
+    for label,a in (("["+LAYOUTS[e.layout]+"]","layout"),("[Sort: "+MODES[e.sort]+"]","sort"),("[Search]","search"),("["+FILTERS[e.filter]+"]","filter")):
         target(x,toolbar_y,len(label),1,label,"action",a);x+=len(label)+2
     target(3,directory_y,w-6,1,"Directory: "+str(e.folder or "(choose path)"),"action","directory",ui.TEXT)
     left=max(18,min(32,w//4));e.tree_right=left+4
     canvas.write(3,heading_y,"FOLDERS",ui.SITE_ACCENT,True)
     canvas.write(left+5,heading_y,"TRACKS / "+str(len(e.selected))+" selected"+(" / filter: "+display(e.search) if e.search else ""),ui.SITE_ACCENT,True,maxlen=w-left-8)
-    bottom=h-6;rows=max(1,bottom-start_y)
+    bottom=h-4;rows=max(1,bottom-start_y)
     dirs=([e.folder.parent] if e.folder is not None and e.folder.parent!=e.folder else [])+e.dirs
     e.tree_offset=min(e.tree_offset,max(0,len(dirs)-rows))
     for i,p in enumerate(dirs[e.tree_offset:e.tree_offset+rows]):
@@ -372,14 +385,16 @@ def paint(e,canvas):
         if stride>1 and len(tracks)>1:canvas.write(xx,yy+1,f"Random group: {len(tracks)} tracks",color,maxlen=cw-1)
         elif e.layout==1 and i is None:canvas.write(w-18,yy,str(e.meta.get(tracks[0],(0,0))[0])+" B",ui.MUTED,maxlen=15)
     x=3
-    for label,a in (("[Unbind]","unbind"),("[Clear]","clear"),("[Stop key]","stop"),("[Save]","save"),("[Apply]","apply")):
-        target(x,h-6,len(label),1,label,"action",a,ui.SITE_ACCENT);x+=len(label)+1
-    target(x,h-6,6,1,"[free]","action","free",(105,162,244) if e.free else ui.MUTED,e.free)
-    if e.free:target(x+7,h-6,7,1,"[Chord]","action","chord",ui.SITE_ACCENT)
-    x=3
-    for n in "7894561230":
-        target(x,h-4,3,1,"["+n+"]","key",n,ui.SITE_ACCENT if e.binding else ui.MUTED);x+=4
-    canvas.write(x+1,h-4,"Stop: "+e.stop,ui.MUTED,maxlen=w-x-3)
+    target(x,h-4,6,1,"[free]","action","free",(105,162,244) if e.free else ui.MUTED,e.free);x+=8
+    if e.binding:
+        if any(set(g["tracks"])<={str(p) for p in e.selected} for g in e.groups):
+            target(x,h-4,8,1,"[Unbind]","action","unbind",ui.MUTED);x+=10
+        if e.free:target(x,h-4,7,1,"[Chord]","action","chord",ui.SITE_ACCENT);x+=9
+    elif e.dirty:
+        target(x,h-4,6,1,"[Save]","action","save",ui.SITE_ACCENT);x+=8
+    else:
+        target(x,h-4,6,1,"[Load]","action","load",ui.MUTED);x+=8
+    canvas.write(x,h-4,"Stop: "+e.stop,ui.MUTED,maxlen=w-x-2)
     canvas.write(3,h-3,display(e.message),ui.MUTED,maxlen=w-6)
-    label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending)+"  | Enter confirms" if e.binding else "Click tracks / Space select / Enter command / s save")
+    label=(e.field+": "+e.text if e.field else "Sequence: "+",".join(e.pending)+" | Enter confirms | Esc cancels" if e.binding else "Click / Space select | Enter command")
     canvas.write(3,h-2,display(label),ui.SITE_ACCENT,maxlen=w-6)

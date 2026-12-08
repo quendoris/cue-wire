@@ -148,7 +148,13 @@ class DiagnosticsTests(unittest.TestCase):
         work.switch(4)
         probe.close.assert_called_once()
         self.assertIsNone(work.meters)
-        self.assertIn("NUMPAD",w.paint(work,100,32)[0].plain())
+        mixer,geo=w.paint(work,100,32)
+        original,_=ui.paint(model,100,32)
+        self.assertIn("NOW PLAYING",mixer.plain())
+        self.assertIn("GAIN /",mixer.plain())
+        self.assertNotIn("NUMPAD / CUE STATE",mixer.plain())
+        self.assertNotIn("MUSIC / SEND",mixer.plain())
+        self.assertEqual(mixer.cells[geo.dock.y:],original.cells[geo.dock.y:])
 
 
 if __name__=="__main__":

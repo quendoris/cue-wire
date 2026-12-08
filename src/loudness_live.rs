@@ -5,7 +5,7 @@ use cuewire::{Config,mixer::{normalization::{self,Measurement,Plan},
 use std::{collections::BTreeMap,io::{Seek,SeekFrom},process::{Command,Stdio},
     path::Path};
 
-pub type Library=BTreeMap<u8,Track>;
+pub type Library=BTreeMap<u16,Track>;
 pub struct Track {
     pub stamp:FileStamp,
     pub sha256:String,

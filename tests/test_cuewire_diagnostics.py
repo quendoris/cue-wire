@@ -135,7 +135,7 @@ class DiagnosticsTests(unittest.TestCase):
         for width,height in ((68,23),(80,24),(100,32),(130,42)):
             for focus in ("window","command"):
                 model.focus=focus
-                original,geo=ui.paint(model,width,height)
+                original,geo=ui.paint(model,width,height,workspace_nav=True)
                 canvas,newgeo=w.paint(work,width,height)
                 self.assertEqual(geo,newgeo)
                 self.assertEqual(canvas.cells[geo.dock.y:],original.cells[geo.dock.y:])
@@ -149,7 +149,7 @@ class DiagnosticsTests(unittest.TestCase):
         probe.close.assert_called_once()
         self.assertIsNone(work.meters)
         mixer,geo=w.paint(work,100,32)
-        original,_=ui.paint(model,100,32)
+        original,_=ui.paint(model,100,32,workspace_nav=True)
         self.assertIn("NOW PLAYING",mixer.plain())
         self.assertIn("GAIN /",mixer.plain())
         self.assertNotIn("NUMPAD / CUE STATE",mixer.plain())

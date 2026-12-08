@@ -120,7 +120,7 @@ class MeterTests(unittest.TestCase):
         probe.current.return_value=(m.Level(.1,.2,0,1,frame_peaks=(.2,)*100),
                                     m.Level(.2,.4,0,1,frame_peaks=(.4,)*100))
         work.meters=probe
-        original,geo=ui.paint(model,100,32)
+        original,geo=ui.paint(model,100,32,workspace_nav=True)
         rendered,newgeo=w.paint(work,100,32)
         self.assertEqual(newgeo,geo)
         self.assertEqual(rendered.cells[geo.dock.y:],original.cells[geo.dock.y:])

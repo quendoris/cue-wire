@@ -43,8 +43,7 @@ def cap (a b : Nat) : Nat := if a ≤ b then a else b
 theorem cap_le_left (a b : Nat) : cap a b ≤ a := by
   cases (inferInstance : Decidable (a ≤ b)) with
   | isTrue h =>
-    rw [cap, chooseTrue h]
-    exact Nat.le_refl _
+    rw [cap, chooseTrue h] <;> exact Nat.le_refl _
   | isFalse h =>
     rw [cap, chooseFalse h]
     cases Nat.le_total a b with
@@ -57,8 +56,7 @@ theorem cap_le_right (a b : Nat) : cap a b ≤ b := by
     rw [cap, chooseTrue h]
     exact h
   | isFalse h =>
-    rw [cap, chooseFalse h]
-    exact Nat.le_refl _
+    rw [cap, chooseFalse h] <;> exact Nat.le_refl _
 
 def gainStep (previous remaining : Nat) : Nat :=
   cap (cap (previous + 1) fade) remaining
@@ -100,8 +98,7 @@ theorem divGo_bound (fuel x : Nat) (hx : x < fuel) :
         (Nat.div_rec_fuel_lemma (by decide : 0 < 128) h hx)
       exact Nat.sub_add_cancel h ▸ Nat.add_le_add_right hrec 128
     | isFalse h =>
-      rw [chooseDFalse h, Nat.mul_zero]
-      exact Nat.zero_le _
+      rw [chooseDFalse h, Nat.mul_zero] <;> exact Nat.zero_le _
 
 theorem div128_bound (x : Nat) : 128 * (x / 128) ≤ x := by
   change 128 * Nat.div x 128 ≤ x
@@ -121,8 +118,7 @@ theorem correction_le_distance (d g : Nat) (hg : g ≤ 128) :
 
 theorem correction_zero (d : Nat) : correctionMagnitude d 0 = 0 := by
   unfold correctionMagnitude
-  rw [Nat.mul_zero]
-  decide
+  rw [Nat.mul_zero] <;> decide
 
 def blend (x wet gain : Nat) : Nat :=
   if x ≤ wet then x + correctionMagnitude (wet - x) gain
@@ -135,9 +131,10 @@ theorem blend_ascending (x w g : Nat) (h : x ≤ w) (hg : g ≤ 128) :
   constructor
   · exact Nat.le_add_right _ _
   · calc
-      x + correctionMagnitude (w - x) g =
-          correctionMagnitude (w - x) g + x := Nat.add_comm _ _
-      _ ≤ w := Nat.add_le_of_le_sub h (correction_le_distance (w - x) g hg)
+      x + correctionMagnitude (w - x) g ≤ x + (w - x) :=
+        Nat.add_le_add_left (correction_le_distance (w - x) g hg) x
+      _ = (w - x) + x := Nat.add_comm _ _
+      _ = w := Nat.sub_add_cancel h
 
 theorem blend_descending (x w g : Nat) (h : ¬ x ≤ w) (hg : g ≤ 128) :
     w ≤ blend x w g ∧ blend x w g ≤ x := by
@@ -148,11 +145,15 @@ theorem blend_descending (x w g : Nat) (h : ¬ x ≤ w) (hg : g ≤ 128) :
   unfold blend
   rw [chooseFalse h]
   constructor
-  · apply Nat.le_sub_of_add_le
-    calc
-      w + correctionMagnitude (x - w) g =
-          correctionMagnitude (x - w) g + w := Nat.add_comm _ _
-      _ ≤ x := Nat.add_le_of_le_sub hw (correction_le_distance (x - w) g hg)
+  · let c := correctionMagnitude (x - w) g
+    have hc : w + c ≤ x := calc
+      w + c ≤ w + (x - w) :=
+        Nat.add_le_add_left (correction_le_distance (x - w) g hg) w
+      _ = (x - w) + w := Nat.add_comm _ _
+      _ = x := Nat.sub_add_cancel hw
+    have hs := Nat.sub_le_sub_right hc c
+    rw [Nat.add_sub_cancel] at hs
+    exact hs
   · exact Nat.sub_le _ _
 
 theorem blend_pcm16_range (x w g : Nat)

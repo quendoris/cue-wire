@@ -199,6 +199,7 @@ class Model:
         """No shell; no PipeWire; no remote socket; explicit fixed demo protocol."""
         entered=cmd.strip()
         self.command=""
+        self.command_tail=0
         if self.waiting_quit:
             self.waiting_quit=False
             if entered=="CONFIRM":
@@ -649,7 +650,7 @@ def paint(model:Model,width:int,height:int,seconds:float=0.0)->tuple[Canvas,Layo
             result.write(dock.x+2,dock.y+2+i,crop(msg,dock.w-4),MUTED)
         prompt="confirm> " if model.waiting_quit else "cuewire> "
         result.write(dock.x+2,dock.y+dock.h-2,
-                     crop(prompt+model.command+"▌",dock.w-4),
+                     crop(prompt+model.command[:len(model.command)-min(len(model.command),getattr(model,"command_tail",0))]+"▌"+model.command[len(model.command)-min(len(model.command),getattr(model,"command_tail",0)):],dock.w-4),
                      SITE_ACCENT,maxlen=dock.w-4)
     else:
         # Exactly one line when the command dock does not own focus.
@@ -687,9 +688,11 @@ def apply_key(model:Model,key:str)->None:
         return
     if key in ("TAB","BACKTAB","UP","DOWN","LEFT","RIGHT"):
         if model.focus=="command":
+            if key=="LEFT":model.command_tail=min(len(model.command),getattr(model,"command_tail",0)+1)
+            elif key=="RIGHT":model.command_tail=max(0,getattr(model,"command_tail",0)-1)
             if key in ("TAB","BACKTAB"):
                 model.focus="window"
-                model.command=""
+                model.command="";model.command_tail=0
                 if model.waiting_quit:
                     model.waiting_quit=False
                     model.add("Shutdown confirmation cancelled")
@@ -701,7 +704,7 @@ def apply_key(model:Model,key:str)->None:
         return
     if key=="ESC":
         model.focus="window"
-        model.command=""
+        model.command="";model.command_tail=0
         if model.waiting_quit:
             model.waiting_quit=False
             model.add("Shutdown confirmation cancelled")
@@ -709,16 +712,19 @@ def apply_key(model:Model,key:str)->None:
     if model.focus=="window":
         if key in ("ENTER", ":", "/"):
             model.focus="command"
-            model.command=""
+            model.command="";model.command_tail=0
         return
+    tail=min(len(model.command),getattr(model,"command_tail",0))
+    pos=len(model.command)-tail
     if key=="ENTER":
+        model.command_tail=0
         model.execute(model.command)
     elif key=="BACKSPACE":
-        model.command=model.command[:-1]
+        if pos:model.command=model.command[:pos-1]+model.command[pos:]
     elif key=="CTRL_U":
-        model.command=""
+        model.command="";model.command_tail=0
     elif len(key)==1 and 32<=ord(key)<127 and len(model.command)<MAX_COMMAND:
-        model.command+=key
+        model.command=model.command[:pos]+key+model.command[pos:]
 
 
 class KeyReader:

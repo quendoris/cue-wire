@@ -61,7 +61,7 @@ class TTYGuardian:
         finally:
             # If the interior TUI was SIGKILLed, its alternate screen and
             # hidden cursor must be restored by THIS surviving shell owner.
-            sys.stdout.write("\x1b[0m\x1b[?25h\x1b[?1049l")
+            sys.stdout.write("\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l")
             sys.stdout.flush()
 
 

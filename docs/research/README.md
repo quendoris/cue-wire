@@ -3,7 +3,19 @@
 Frozen source: `7f01096f86880304651712eede41e1f3b5add580`. Previous main: `bc9666344c866e23152e120bb703291f7d66f814`.
 Archive refs: archive/main-before-m9-6e-20261208 and
 archive/m9-6e-accepted-20261208. All original experiment branches and
-documents remain unchanged; no forced update, squash or source relocation.
+documents at those refs remain unchanged; no forced update, squash or
+source relocation. Later editorial revisions on main do not change the
+released source or historical evidence.
+
+## Development provenance
+
+CueWire was developed by Quendoris with ChatGPT assistance in design,
+implementation, testing and documentation. The author performed physical
+experiments and made acceptance decisions. Distinguish operator-reported
+results from automated checks and independent executions throughout the
+corpus. Conversational feedback may be summarized in technical records;
+subjective observations remain subjective. The original v0.1.0 tag retains
+the earlier wording.
 
 Read [decisions](decision-register.md), [implementation](current-architecture.md),
 [provenance](provenance.md), [audit](audit.md), [historical index](source-index.md)

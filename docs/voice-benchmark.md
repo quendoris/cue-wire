@@ -185,9 +185,9 @@ NOT a transport selection (SSH/HTTPS). Any other input cancels the
 operation without sending files. The prompt is also explained in Russian.
 The private results repository must have an initial commit (README.md)
 before its first GitHub Release is created. No public
-repository/audio commit is created. The connected GitHub integration
-must ALSO be authorized for the private results repo if ChatGPT is to
-fetch those files for independent review.
+repository/audio commit is created. Any review tool that accesses the private results repository must also
+be explicitly authorized for that repository. Keep access scoped to the
+minimum required for review.
 
 If you prefer not to upload private audio anywhere, keep WAVs locally
 and share only scores.json, manifest.json and harmless sanitized graphs.

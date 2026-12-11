@@ -8,15 +8,11 @@ proof, unbiased generalization, or causal latency validation.
 ## Operator decision
 
 After listening to the physical R5 (voice plus keyboard/mouse) A/B/C
-outputs of M6 Physical-007, the operator stated:
-
-> "007 ощутимо лучше, и я бы предложил зафиксировать эту модель
-> и считать ветку исследования достаточноу спешной чтобы идти
-> к следующей разработке)"
-
-Interpretation: M6-007 achieved a noticeable subjective improvement
-relative to earlier physical experiments, sufficient to **conclude this
-research iteration** and proceed to a new development effort.
+outputs of M6 Physical-007, the operator reported a noticeable subjective
+improvement over earlier generations and accepted M6-007 as sufficient to
+**conclude this research iteration** and proceed to a new development
+effort. This is a paraphrase of the original operator decision, not a
+new listening test.
 
 **Important specificity limit:** this statement names "007" as the
 preferred *generation*, not explicitly B_007 versus C_007. Therefore

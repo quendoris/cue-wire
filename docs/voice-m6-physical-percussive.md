@@ -139,12 +139,11 @@ the strict privacy boundary by identifying individual keys.
 
 ## Human listening result — November 10, 2026
 
-The operator explicitly compared the new Physical-006 listening WAVs
-with previous generations and reported in Russian:
-
-> "6 намного сильнее убрал звуки клавиш (они различимы, но уже
-> существенно тише), полностью сохранив голос, это определённо
-> нужное направление"
+The operator compared the new Physical-006 listening WAVs with previous
+generations and reported substantially quieter but still audible keyboard
+sounds, perceived preservation of the voice, and a positive direction for
+further development. This paraphrases the original listening assessment;
+no new test or quantitative measurement is implied.
 
 Interpretation with strict limits:
 - The keyboard clicks are still perceptible, but **substantially quieter**

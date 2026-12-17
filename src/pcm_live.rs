@@ -46,9 +46,10 @@ impl Drop for Owned {
     }
 }
 impl Owned {
-    fn running(&mut self)->Result<(),String>{
-        match self.0.try_wait().map_err(err)? {
-            None=>Ok(()),Some(s)=>Err(format!("PCM transport exited: {s}"))
+    fn running(&mut self,role:&str)->Result<(),String>{
+        let pid=self.0.id();
+        match self.0.try_wait().map_err(|e|format!("PCM {role} pid={pid} wait: {e}"))? {
+            None=>Ok(()),Some(s)=>Err(format!("PCM transport exited: role={role} pid={pid} status={s}"))
         }
     }
 }
@@ -64,7 +65,7 @@ fn command(record:bool,target:&str,name:&str,latency:u32,channels:u8)->Command {
        .arg(if channels==1{"--channel-map=mono"}else{"--channel-map=stereo"})
        .arg(format!("--latency={latency}ms")).arg(format!("--target={target}"))
        .arg(format!("--properties={props}")).arg("-")
-       .stderr(Stdio::null());
+       .stderr(Stdio::inherit());
     cmd
 }
 fn capture(target:&str,name:&str,latency:u32)->Result<(Owned,ChildStdout),String>{
@@ -282,18 +283,18 @@ impl Pcm {
             self.stream.status().clock,self.stream.status().underruns)
     }
     pub fn poll(&mut self)->Result<(),String>{
-        self.capture_child.running()?;self.send_child.running()?;self.local_child.running()?;
+        self.capture_child.running("capture")?;self.send_child.running("send")?;self.local_child.running("local")?;
         let now=Instant::now();
         if let Some(check)=self.check.as_mut(){
             match check.0.try_wait().map_err(err)?{
                 Some(s) if s.success()=>{self.check=None;self.last_check=now;},
-                Some(_)=>return Err("PCM graph changed; stopped".into()),
+                Some(s)=>return Err(format!("PCM graph verification failed: {s}")),
                 None if now-self.check_started>Duration::from_secs(1)=>return Err("PCM graph verification timeout".into()),
                 None=>{},
             }
         }else if now-self.last_check>=GRAPH_PERIOD{
             self.check=Some(Owned(graph_command("check",&self.graph_args)
-                .stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(err)?));
+                .stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().map_err(err)?));
             self.check_started=now;
         }
         // Refill at most four bounded reads per poll. Backpressure
@@ -312,10 +313,10 @@ impl Pcm {
         // than growing an application queue or silently dropping samples.
         for _ in 0..8{
             let b=&mut self.block;
-            if flush(&mut self.send,&b.send[..b.frames*4],&mut b.send_offset).map_err(err)?{
+            if flush(&mut self.send,&b.send[..b.frames*4],&mut b.send_offset).map_err(|e|format!("PCM send write: {e}"))?{
                 self.last_send=now;
             }
-            if flush(&mut self.local,&b.local[..b.frames*8],&mut b.local_offset).map_err(err)?{
+            if flush(&mut self.local,&b.local[..b.frames*8],&mut b.local_offset).map_err(|e|format!("PCM local write: {e}"))?{
                 self.last_local=now;
             }
             if b.pending(){break;}
@@ -323,12 +324,12 @@ impl Pcm {
                 Ok(0)=>return Err("PCM capture EOF".into()),
                 Ok(n)=>{b.used+=n;self.last_input=now;},
                 Err(e) if transient(&e)=>break,
-                Err(e)=>return Err(err(e)),
+                Err(e)=>return Err(format!("PCM capture read: {e}")),
             }
             b.encode_with_scope(&mut self.stream,&mut self.scope)?;
         }
         if now-self.last_input>STALL || now-self.last_send>STALL || now-self.last_local>STALL{
-            return Err("PCM transport stalled (capture or sink); stopped".into());
+            return Err(format!("PCM transport stalled; capture_ms={} send_ms={} local_ms={} pending={} clock={}",now.duration_since(self.last_input).as_millis(),now.duration_since(self.last_send).as_millis(),now.duration_since(self.last_local).as_millis(),self.block.pending(),self.stream.status().clock));
         }
         Ok(())
     }
@@ -337,6 +338,17 @@ impl Pcm {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn transport_exit_reports_role_pid_and_status(){
+        let child=Command::new("sh").args(["-c","exit 1"]).spawn().unwrap();
+        let mut owned=Owned(child);
+        let pid=owned.0.id();
+        owned.0.wait().unwrap();
+        let message=owned.running("local").unwrap_err();
+        assert!(message.contains("role=local"));
+        assert!(message.contains(&format!("pid={pid}")));
+        assert!(message.contains("exit status: 1"));
+    }
     #[test]
     fn one_capture_block_produces_both_outputs_and_keeps_partial(){
         let mut b=Block::new();let mut s=Stream::new(Gains::default());

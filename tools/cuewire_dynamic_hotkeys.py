@@ -217,7 +217,8 @@ def render_install(mapping:dict[str,str],token:str,ident:str)->str:
         _,_,ignore=split(entries[action])
         target=("double:"+action[-1] if canonical.get(action,"").endswith(" x2") else action)
         args=[sys.executable,str(SCRIPT),"dispatch",ident,target]
-        if action.startswith("cue:"):args.append(entries[action].replace(" ",""))
+        if action=="panic":args.append(token)
+        elif action.startswith("cue:"):args.append(entries[action].replace(" ",""))
         command=shlex.join(args)
         flags=("{ dont_inhibit = true, repeating = false, "
                +("ignore_mods = true, " if ignore else "")
@@ -436,9 +437,18 @@ def dispatch(ident:str,action:str,chord:str|None=None)->int:
     # A stale callback must not control another session after restart.
     if invocation()!=ident:
         raise HotkeyError("Stale CueWire invocation; action refused")
-    if chord is not None and (action in ("stop","panic") or keymap.parse_key(chord).replace(" ","")!=chord):
+    if chord is not None and action!="panic" and (action=="stop" or keymap.parse_key(chord).replace(" ","")!=chord):
         raise HotkeyError("Invalid managed chord")
     if action=="panic":
+        # The scope InvocationID was authenticated above. The token connects
+        # only this registration to its private foreground session.
+        if chord is not None:
+            validate_token(chord)
+            try:
+                import cuewire_crash as crash
+                crash.panic_marker(runtime_directory(),chord,ident)
+            except (OSError,RuntimeError,ValueError):
+                pass  # Emergency kill always takes precedence over logging.
         call(["bash",str(ROOT/"tools/cuewire_scope.sh"),"emergency"],timeout=3)
     else:
         command="stop" if action=="stop" else ("tap " if action.startswith("double:") else "toggle ")+action[-1]
@@ -528,6 +538,9 @@ def recover()->None:
         if any(str(row.get("description","")).startswith(PREFIX) for row in bindings()):
             raise HotkeyError("Unidentified dynamic registrations remain")
         clean_stale_socket()
+        import cuewire_crash as crash
+        for saved in crash.recover(ROOT,runtime_directory()):
+            print("[cuewire] Recovered unfinished crash journal: "+str(saved))
         print("PASS: no remaining identified temporary CueWire bindings")
     finally:
         os.close(fd)

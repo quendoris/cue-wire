@@ -26,6 +26,8 @@ import sys
 import termios
 import time
 
+import cuewire_crash as crash
+
 ROOT=Path(__file__).resolve().parents[1]
 SCOPE="cuewire-hotkeys.scope"
 DESCRIPTION="CueWire Hotkeys Scoped Foreground"
@@ -331,19 +333,31 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
     command_line=[str(BIN),"run-pcm-normalized" if normalize else "run-pcm" if pcm else "run","--mic",mic,"--monitor",monitor,
                   "--latency-ms",str(latency_ms)]
     for cue in cues:command_line.extend(["--cue",cue])
-    # An anonymous Linux memfd captures startup errors only, with
-    # NO persistent personal logs and no output in the fullscreen TUI.
-    logfd=os.memfd_create("cuewire-session-diagnostics",0)
+    # Managed mode spools text diagnostics to the private guardian journal;
+    # unmanaged mode falls back to the old anonymous memfd.
+    logfd=crash.open_log("engine.log")
     child=None
     try:
         if normalize:
-            print("[cuewire] Measuring assigned tracks before audio startup; Super+C cancels",flush=True)
+            print("[cuewire] Validating assigned tracks / measuring cache misses; Super+C cancels",flush=True)
         # Per-file analyzer bounds are 60s SHA + 120s FFmpeg + teardown.
         # Large explicit libraries retain a finite total startup deadline.
         prepare_timeout=max(1900.0,185.0*len(cues)+30.0)
+        env={**os.environ,"RUST_BACKTRACE":"1"}
+        env.pop("CUEWIRE_LOUDNESS_CACHE",None)
+        if normalize and not os.environ.get("CUEWIRE_NO_LOUDNESS_CACHE"):
+            try:
+                cache=crash.base(ROOT).parent/"loudness-cache-v1"
+                cache.mkdir(mode=0o700,exist_ok=True)
+                crash.private_dir(cache)
+                env["CUEWIRE_LOUDNESS_CACHE"]=str(cache)
+            except (OSError,RuntimeError) as exc:
+                print("[cuewire] Loudness cache unavailable; measuring tracks: "+str(exc),file=sys.stderr)
+        started=time.monotonic()
         child=subprocess.Popen(
             command_line,stdin=subprocess.DEVNULL,
-            stdout=logfd,stderr=logfd)
+            stdout=logfd,stderr=logfd,env=env)
+        crash.event("engine-start",child_pid=child.pid,cue_count=len(cues),normalized=normalize)
         try:
             if acoustic_child is not None:
                 wait_live(child,mic,monitor,timeout=prepare_timeout if normalize else 7.0,acoustic_child=acoustic_child)
@@ -352,11 +366,19 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
             else:
                 wait_live(child,mic,monitor)
         except SessionError:
+            crash.failure("engine-startup-failure",engine_exit=child.poll(),
+                          acoustic_exit=acoustic_child.poll() if acoustic_child is not None else None)
             detail=diagnostic_tail(logfd)
             if detail:
                 print("CueWire Rust startup diagnostics:\n"+detail,
                       file=sys.stderr)
             raise
+        elapsed=round((time.monotonic()-started)*1000)
+        details=diagnostic_tail(logfd,2*1024*1024)
+        hits=details.count("loudness cache HIT ")
+        misses=details.count("loudness cache MISS ")
+        crash.event("engine-ready",elapsed_ms=elapsed,cache_hits=hits,cache_misses=misses)
+        print(f"[cuewire] Engine ready: {elapsed/1000:.3f}s; loudness cache hits={hits}, misses={misses}",flush=True)
         import cuewire_tui
         # We are in the single emergency-kill cgroup with all engine
         # child processes; TUI stays in THIS foreground process.
@@ -366,7 +388,8 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
                                             live=True,managed=True,workspace=True,
                                             cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None),
                                             restore_state=True,initial_folder=library_folder)
-            except RuntimeError:
+            except RuntimeError as exc:
+                crash.failure("tui-runtime-failure",detail=str(exc)[:500],engine_exit=child.poll(),acoustic_exit=acoustic_child.poll() if acoustic_child is not None else None)
                 print(f"[cuewire] engine exit={child.poll()} acoustic exit={acoustic_child.poll() if acoustic_child is not None else 'disabled'}",file=sys.stderr,flush=True)
                 print("PCM runtime diagnostics:\n"+diagnostic_tail(logfd),file=sys.stderr,flush=True)
                 raise
@@ -378,7 +401,14 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
                                     live=True,managed=True)
     finally:
         try:
-            if child is not None:stop_engine(child)
+            if child is not None:
+                before=child.poll()
+                if before is not None and before!=0:
+                    crash.failure("engine-exit-before-cleanup",returncode=before)
+                stop_engine(child)
+                crash.event("engine-cleanup",returncode=child.poll())
+                if child.poll() not in (0,None):
+                    crash.failure("engine-cleanup-failure",returncode=child.poll())
         finally:
             os.close(logfd)
             if (pcm and child is not None and child.poll() is not None
@@ -405,6 +435,7 @@ def run_with_hotkeys(args:list[str])->int:
     fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
     token=secrets.token_hex(16)
     prior={}
+    journal=None
     try:
         meta=os.fstat(fd)
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid()
@@ -418,24 +449,45 @@ def run_with_hotkeys(args:list[str])->int:
         hotkeys.require_lua()
         issues=hotkeys.conflicts(cuewire_keymap.read_profile(),hotkeys.bindings())
         if issues:raise SessionError("Hotkey conflicts: "+"; ".join(issues))
-        def interrupted(_sig,_frame):
+        # Recover only when no previous writer can still be alive.
+        if any(crash.base(ROOT).glob(".pending-*")):
+            hotkeys.require_inactive()
+            for saved in crash.recover(ROOT,path.parent):
+                print("[cuewire] Recovered unfinished crash journal: "+str(saved),file=sys.stderr)
+        journal=crash.begin(ROOT,token)
+        crash.ACTIVE=journal
+        received_signal=None
+        def interrupted(sig,_frame):
+            nonlocal received_signal
+            received_signal=sig
             raise KeyboardInterrupt
         for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
             prior[sig]=signal.getsignal(sig)
             signal.signal(sig,interrupted)
         outcome=2
+        cleanup_ok=True
+        logfd=crash.open_log("launcher.log")
         try:
             with TTYGuardian():
-                outcome=subprocess.run(args+["--hotkeys-token",token],check=False).returncode
+                outcome=subprocess.run(args+["--hotkeys-token",token],check=False,stderr=logfd,
+                                       env={**os.environ,"PYTHONFAULTHANDLER":"1"}).returncode
         except KeyboardInterrupt:
             if scope_active() and scope_marked():
                 killed=command(["systemctl","--user","kill",
                                 "--kill-whom=cgroup","--signal=SIGKILL",
                                 SCOPE],timeout=2.0)
                 if killed.returncode:
-                    raise SessionError("Interrupted; scoped kill failed")
+                    crash.failure("guardian-kill-failed",returncode=killed.returncode)
+                    cleanup_ok=False
+            if received_signal==signal.SIGINT:
+                crash.stop("sigint")
+            else:
+                crash.failure("guardian-interrupted",signal=received_signal)
             outcome=130
+        except Exception as exc:
+            crash.failure("guardian-exception",error_type=type(exc).__name__,detail=str(exc)[:500])
         finally:
+            os.close(logfd)
             # Even a partial Lua install or a killed inner process reaches
             # this surviving foreground owner. No reload, no foreign unbind.
             for sig in prior:
@@ -456,26 +508,41 @@ def run_with_hotkeys(args:list[str])->int:
                             hotkeys.require_inactive()
             except (SessionError,hotkeys.HotkeyError,OSError) as exc:
                 print("[cuewire] SCOPE CLEANUP NOT VERIFIED: "+str(exc),file=sys.stderr)
-                outcome=2
+                cleanup_ok=False
+                crash.failure("scope-cleanup-failed",detail=str(exc)[:500])
             try:
                 hotkeys.release(token)
                 print("[cuewire] Temporary hotkeys released and checked")
             except (hotkeys.HotkeyError,OSError) as exc:
                 print("[cuewire] HOTKEY CLEANUP NOT VERIFIED: "+str(exc),
                       file=sys.stderr)
-                outcome=2
+                cleanup_ok=False
+                crash.failure("hotkey-cleanup-failed",detail=str(exc)[:500])
             try:
                 hotkeys.clean_stale_socket()
             except (hotkeys.HotkeyError,OSError) as exc:
                 print("[cuewire] Socket cleanup not verified: "+str(exc),
                       file=sys.stderr)
-                outcome=2
+                cleanup_ok=False
+                crash.failure("socket-cleanup-failed",detail=str(exc)[:500])
+        try:
+            crash.collect_panic(path.parent,journal,token)
+        except (OSError,RuntimeError,ValueError,KeyError) as exc:
+            crash.failure("panic-marker-unreadable",detail=str(exc)[:300])
+        crash.event("guardian-finished",returncode=outcome,cleanup_verified=cleanup_ok)
+        kind,saved=crash.finish(journal,outcome,cleanup_ok)
+        if saved is not None:
+            print("[cuewire] CRASH REPORT: "+str(saved),file=sys.stderr,flush=True)
+        if kind=="crash" and (outcome==0 or not cleanup_ok):
+            return 2
         return outcome
     except (hotkeys.HotkeyError,cuewire_keymap.KeymapError) as exc:
         raise SessionError(str(exc)) from exc
     finally:
         for sig,handler in prior.items():
             signal.signal(sig,handler)
+        if journal is not None:
+            crash.ACTIVE=None
         os.close(fd)
 
 
@@ -562,21 +629,27 @@ def main(argv:list[str]|None=None)->int:
             if not scope_active() or not scope_marked():
                 raise SessionError("Refusing direct unscoped internal run")
             if a.hotkeys_token:
+                crash.attach(ROOT,a.hotkeys_token)
+                crash.event("hotkeys-install-start")
                 import cuewire_dynamic_hotkeys as hotkeys
                 import cuewire_keymap
                 hotkeys.install(cuewire_keymap.read_profile(),a.hotkeys_token)
+                crash.event("hotkeys-ready")
             if a.bootstrap:
                 import cuewire_bootstrap as bootstrap
                 BIN, a.acoustic_python, a.acoustic_bridge = bootstrap.prepare(ROOT, Path(a.runtime_dir), a.acoustic_python, a.wheelhouse, a.force_private_python)
+            crash.event("library-validation-start")
             folder=a.library_dir
             if a.pcm and folder is None and not a.cue:
                 from cuewire_workspace import read_folder
                 folder=read_folder() or None
             cues=directory_cues(folder) if folder is not None else (parse_cues(a.cue) if a.cue else private_profile_cues())
             if a.pcm:cues=restore_pcm_cues(cues)
+            crash.event("library-validation-finished",cue_count=len(cues))
             if not cues:
                 raise SessionError("No cues configured; use --configure --cue N=/absolute/audio.wav")
             mic,monitor=resolve_nodes(a.mic,a.monitor)
+            crash.event("devices-resolved")
             if a.acoustic:
                 import cuewire_acoustic_session as acoustic
                 with acoustic.launch(mic,a.acoustic_python,a.acoustic_bridge) as worker:
@@ -635,6 +708,7 @@ def main(argv:list[str]|None=None)->int:
                     raise SessionError("Interrupted; scoped cgroup kill failed")
             return 130
     except (RuntimeError,OSError) as exc:
+        crash.failure("session-exception",error_type=type(exc).__name__,detail=str(exc)[:500])
         print("cuewire-session: "+str(exc),file=sys.stderr)
         return 2
 

@@ -238,6 +238,7 @@ class DynamicHotkeysTests(unittest.TestCase):
 
     def test_outer_guardian_releases_after_killed_inner_scope(self):
         with tempfile.TemporaryDirectory() as temp, \
+             patch.object(session,"ROOT",Path(temp)), \
              patch.object(session,"socket_path",return_value=Path(temp)/"cuewire-v0.1.sock"), \
              patch.object(session,"refuse_existing"), \
              patch.object(h,"require_lua"), \
@@ -257,14 +258,18 @@ class DynamicHotkeysTests(unittest.TestCase):
         cleanup.assert_called_once()
 
     def test_guardian_reaps_remaining_owned_scope_after_normal_exit(self):
+        def normal(*args,**kwargs):
+            session.crash.stop("exit")
+            return subprocess.CompletedProcess([],0)
         with tempfile.TemporaryDirectory() as temp, \
+             patch.object(session,"ROOT",Path(temp)), \
              patch.object(session,"socket_path",return_value=Path(temp)/"cuewire-v0.1.sock"), \
              patch.object(session,"refuse_existing"),patch.object(h,"require_lua"), \
              patch.object(k,"read_profile",return_value=k.defaults()), \
              patch.object(h,"bindings",return_value=[]),patch.object(session,"TTYGuardian"), \
              patch.object(session,"scope_active",return_value=True), \
              patch.object(session,"scope_marked",return_value=True), \
-             patch.object(session.subprocess,"run",return_value=subprocess.CompletedProcess([],0)), \
+             patch.object(session.subprocess,"run",side_effect=normal), \
              patch.object(session,"command",return_value=subprocess.CompletedProcess([],0)) as command, \
              patch.object(h,"release"),patch.object(h,"clean_stale_socket"):
             self.assertEqual(session.run_with_hotkeys(["systemd-run"]),0)
@@ -272,6 +277,7 @@ class DynamicHotkeysTests(unittest.TestCase):
 
     def test_outer_guardian_cleanup_failure_is_not_success(self):
         with tempfile.TemporaryDirectory() as temp, \
+             patch.object(session,"ROOT",Path(temp)), \
              patch.object(session,"socket_path",return_value=Path(temp)/"cuewire-v0.1.sock"), \
              patch.object(session,"refuse_existing"),patch.object(h,"require_lua"), \
              patch.object(k,"read_profile",return_value=k.defaults()), \

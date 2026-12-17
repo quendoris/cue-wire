@@ -153,7 +153,7 @@ class Workspace:
     def prepare_request(self,command):
         try:return protocol.request(command,timeout_seconds=.5)
         except protocol.ConsoleError as exc:
-            self.model.terminated=True
+            self.model.fail_exit("uncertain preparation request")
             raise RuntimeError("Uncertain preparation state; closing session") from exc
 
     def start_next_prepare(self):
@@ -170,7 +170,7 @@ class Workspace:
         result=self.prepare_request(f"prepare-track {n} {raw.hex()}")
         if result!=f"OK preparing {n}":
             self.prepare_queue.clear()
-            if not result.startswith("ERROR ") or result=="ERROR request timed out":self.model.terminated=True
+            if not result.startswith("ERROR ") or result=="ERROR request timed out":self.model.fail_exit("uncertain preparation reply")
             raise ValueError("Preparation refused: "+display(result)[:100])
         self.prepare_queue.pop(0)
         self.prepare_current=(n,track)
@@ -222,7 +222,7 @@ class Workspace:
             if e is not None:e.message=display(result)[:120]
         else:
             self.prepare_queue.clear();self.prepare_confirm=None
-            self.model.terminated=True
+            self.model.fail_exit("unexpected preparation reply")
             raise RuntimeError("Unexpected preparation reply; closing session")
         return True
 
@@ -259,20 +259,20 @@ class Workspace:
             try:
                 self.free_chords=extend_free(mapping,next(iter(tokens)),self.free_chords,extra,rows)
             except FreeMutationError:
-                self.model.terminated=True
+                self.model.fail_exit("free hotkey mutation failed")
                 raise
         try:
             result=protocol.request("group-map "+("|".join(encoded) or "-"),timeout_seconds=.5)
         except protocol.ConsoleError as exc:
-            self.model.terminated=True
+            self.model.fail_exit("uncertain group-map acknowledgement")
             raise ValueError("Uncertain group-map acknowledgement; closing session") from exc
         if result!="OK groups applied":
-            if previous!=self.free_chords or result=="ERROR request timed out" or not result.startswith("ERROR "):self.model.terminated=True
+            if previous!=self.free_chords or result=="ERROR request timed out" or not result.startswith("ERROR "):self.model.fail_exit("uncertain group-map reply")
             raise ValueError("Engine rejected group map: "+display(result)[:80])
         if self.free_chords-extra:
             try:self.free_chords=trim_free(mapping,next(iter(tokens)),self.free_chords,extra)
             except (OSError,RuntimeError,ValueError):
-                self.model.terminated=True
+                self.model.fail_exit("free hotkey removal failed")
                 raise
 
     def remember_folder(self,folder):

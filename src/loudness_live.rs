@@ -1,9 +1,11 @@
 //! Explicit pre-session and requested live track loudness/true-peak analysis.
-//! No changes to original audio, no persistent cache, no automatic scan.
+//! No changes to original audio and no automatic scan. Private opt-in
+//! measurement cache for already inspected tracks; plans are always recomputed.
 use cuewire::{Config,mixer::{normalization::{self,Measurement,Plan},
     wav_stream::{self,FileStamp}}};
-use std::{collections::BTreeMap,io::{Seek,SeekFrom},process::{Command,Stdio},
-    path::Path};
+use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{Read,Seek,SeekFrom,Write},
+    os::unix::fs::{MetadataExt,OpenOptionsExt,PermissionsExt},path::{Path,PathBuf},
+    process::{Command,Stdio},sync::{OnceLock,atomic::{AtomicU64,Ordering}},time::Instant};
 
 pub type Library=BTreeMap<u16,Track>;
 pub struct Track {
@@ -51,23 +53,129 @@ fn timed(program:&str,seconds:&str,low_priority:bool)->Command{
     c.env("LC_ALL","C");
     c
 }
+fn valid_hash(s:&str)->bool{
+    s.len()==64 && s.bytes().all(|b|b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn hash_open(file:&mut File,low_priority:bool)->Result<String,String>{
+    file.seek(SeekFrom::Start(0)).map_err(err)?;
+    let hash=timed("sha256sum","60s",low_priority).stdin(Stdio::from(file.try_clone().map_err(err)?))
+        .output().map_err(err)?;
+    if !hash.status.success(){return Err("SHA-256 failed or timed out".into());}
+    let hash=String::from_utf8(hash.stdout).map_err(err)?;
+    let sha256=hash.split_whitespace().next().ok_or("missing SHA-256")?.to_string();
+    if !valid_hash(&sha256){return Err("invalid SHA-256".into());}
+    Ok(sha256)
+}
+fn track(stamp:FileStamp,sha256:String,measured:Measurement)->Result<Track,String>{
+    if !valid_hash(&sha256) || !measured.integrated_lufs.is_finite()
+        || measured.integrated_lufs<=-70.0 || !measured.true_peak_dbtp.is_finite(){
+        return Err("invalid cached measurement".into());
+    }
+    // Preserve the exact existing normalization, including decimal margin.
+    let margin=Measurement{true_peak_dbtp:measured.true_peak_dbtp+0.1,..measured};
+    let plan=normalization::plan(margin).map_err(err)?;
+    let local_plan=normalization::plan_local(margin).map_err(err)?;
+    Ok(Track{stamp,sha256,measured,plan,local_plan})
+}
+struct Cache { root:PathBuf, identity:String, uid:u32, verify:bool }
+static CACHE:OnceLock<Option<Cache>>=OnceLock::new();
+static CACHE_TEMP:AtomicU64=AtomicU64::new(0);
+unsafe extern "C" {fn getuid()->u32;}
+impl Cache {
+    fn new(root:PathBuf)->Result<Self,String>{
+        let uid=unsafe{getuid()};
+        let m=fs::symlink_metadata(&root).map_err(err)?;
+        if !root.is_absolute() || !m.is_dir() || m.uid()!=uid || m.permissions().mode()&0o777!=0o700{
+            return Err("unsafe loudness cache directory".into());
+        }
+        // Own executable hash invalidates any measurement algorithm change.
+        // The FFmpeg build/version and actual executable stamp invalidate
+        // upgrades separately. Cache can be disabled by removing the env flag.
+        let mut exe=File::open(std::env::current_exe().map_err(err)?).map_err(err)?;
+        let engine=hash_open(&mut exe,false)?;
+        let version=timed("ffmpeg","5s",false).arg("-version").output().map_err(err)?;
+        if !version.status.success() || version.stdout.is_empty() || version.stdout.len()>16384{
+            return Err("unable to fingerprint FFmpeg".into());
+        }
+        let ffmpeg=std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH missing")?)
+            .map(|p|p.join("ffmpeg")).find(|p|p.is_file()).ok_or("FFmpeg missing")?;
+        let ff_stamp=FileStamp::of(&File::open(ffmpeg).map_err(err)?).map_err(err)?.cache_key();
+        let version_hex:String=version.stdout.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("");
+        Ok(Self{root,identity:format!("CW-LUFS-1 {engine} {ff_stamp} {version_hex}"),uid,
+            verify:std::env::var_os("CUEWIRE_VERIFY_LOUDNESS_CACHE").is_some()})
+    }
+    fn entry(&self,stamp:FileStamp)->PathBuf{self.root.join(stamp.cache_key())}
+    fn read(&self,stamp:FileStamp)->Option<Track>{
+        let path=self.entry(stamp);
+        let mut f=wav_stream::open_regular(&path).ok()?;
+        let m=f.metadata().ok()?;
+        if m.uid()!=self.uid || m.permissions().mode()&0o777!=0o600 || m.len()>65536{return None;}
+        let mut raw=String::new();
+        Read::by_ref(&mut f).take(65537).read_to_string(&mut raw).ok()?;
+        let mut lines=raw.lines();
+        if lines.next()?!=self.identity.as_str() || lines.next()?!=stamp.cache_key().as_str(){return None;}
+        let sha=lines.next()?.to_string();
+        let i=lines.next()?.parse::<f64>().ok()?;
+        let p=lines.next()?.parse::<f64>().ok()?;
+        if lines.next().is_some(){return None;}
+        track(stamp,sha,Measurement{integrated_lufs:i,true_peak_dbtp:p}).ok()
+    }
+    fn write(&self,t:&Track)->Result<(),String>{
+        let tmp=self.root.join(format!(".tmp-{}-{}",std::process::id(),
+            CACHE_TEMP.fetch_add(1,Ordering::Relaxed)));
+        let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(err)?;
+        let result=(||{
+            writeln!(f,"{}\n{}\n{}\n{}\n{}",self.identity,t.stamp.cache_key(),
+                t.sha256,t.measured.integrated_lufs,t.measured.true_peak_dbtp).map_err(err)?;
+            f.sync_all().map_err(err)?;
+            fs::rename(&tmp,self.entry(t.stamp)).map_err(err)
+        })();
+        if result.is_err(){let _=fs::remove_file(tmp);}
+        result
+    }
+}
+fn cache()->Option<&'static Cache>{
+    CACHE.get_or_init(||{
+        let root=PathBuf::from(std::env::var_os("CUEWIRE_LOUDNESS_CACHE")?);
+        match Cache::new(root){
+            Ok(c)=>Some(c),
+            Err(e)=>{eprintln!("[cuewire] loudness cache disabled: {e}");None}
+        }
+    }).as_ref()
+}
 fn analyze(path:&Path)->Result<Track,String>{analyze_with_priority(path,false)}
 pub(crate) fn analyze_live(path:&Path)->Result<Track,String>{analyze_with_priority(path,true)}
 fn analyze_with_priority(path:&Path,low_priority:bool)->Result<Track,String>{
+    let started=Instant::now();
     let mut file=wav_stream::open_regular(path).map_err(err)?;
     let stamp=FileStamp::of(&file).map_err(err)?;
     let fmt=wav_stream::inspect(&mut file).map_err(err)?;
     if fmt.frames*1000 < u64::from(fmt.rate)*400 {
         return Err("track shorter than the 400ms loudness gate".into());
     }
-    let hash=timed("sha256sum","60s",low_priority).stdin(Stdio::from(file.try_clone().map_err(err)?))
-        .output().map_err(err)?;
-    if !hash.status.success(){return Err("SHA-256 failed or timed out".into());}
-    let hash=String::from_utf8(hash.stdout).map_err(err)?;
-    let sha256=hash.split_whitespace().next().ok_or("missing SHA-256")?.to_string();
-    if sha256.len()!=64 || !sha256.bytes().all(|b|b.is_ascii_hexdigit()){
-        return Err("invalid SHA-256".into());
+    let cached=cache();
+    let mut verified_hash=None;
+    if let Some(c)=cached{
+        if let Some(t)=c.read(stamp){
+            // Fast path relies on Linux file identity and ctime/mtime.
+            // Optional strict mode rehashes source contents on every hit.
+            let valid=if c.verify{
+                let hash=hash_open(&mut file,low_priority)?;
+                let matched=hash==t.sha256;
+                verified_hash=Some(hash);
+                matched
+            }else{true};
+            if FileStamp::of(&file).map_err(err)?!=stamp{
+                return Err("source changed during cache validation".into());
+            }
+            if valid{
+                eprintln!("[cuewire] loudness cache HIT verification={} elapsed_ms={}",
+                    if c.verify{"sha256"}else{"file-stamp"},started.elapsed().as_millis());
+                return Ok(t);
+            }
+        }
     }
+    let sha256=match verified_hash{Some(hash)=>hash,None=>hash_open(&mut file,low_priority)?};
     file.seek(SeekFrom::Start(0)).map_err(err)?;
     let args=wav_stream::args(fmt.channels).map_err(err)?;
     let filter_index=args.iter().position(|a|*a=="-af").ok_or("missing playback filter")?;
@@ -84,17 +192,15 @@ fn analyze_with_priority(path:&Path,low_priority:bool)->Result<Track,String>{
     if FileStamp::of(&file).map_err(err)?!=stamp{
         return Err("source changed during analysis".into());
     }
-    // Add 0.1 dB to reported peak as a conservative decimal-reporting
-    // margin. This is not a proof of true-peak estimator accuracy.
-    let plan=normalization::plan(Measurement{
-        true_peak_dbtp:measured.true_peak_dbtp+0.1,..measured
-    }).map_err(err)?;
-    let local_plan=normalization::plan_local(Measurement{
-        true_peak_dbtp:measured.true_peak_dbtp+0.1,..measured
-    }).map_err(err)?;
-    Ok(Track{stamp,sha256,measured,plan,local_plan})
+    let t=track(stamp,sha256,measured)?;
+    if let Some(c)=cached {
+        if let Err(e)=c.write(&t){eprintln!("[cuewire] loudness cache write skipped: {e}");}
+    }
+    eprintln!("[cuewire] loudness cache MISS elapsed_ms={}",started.elapsed().as_millis());
+    Ok(t)
 }
 pub fn prepare(config:&Config)->Result<Library,String>{
+    let started=Instant::now();
     let mut library=Library::new();
     for (id,path) in &config.cues{
         if crate::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst){
@@ -109,6 +215,7 @@ pub fn prepare(config:&Config)->Result<Library,String>{
             t.measured.integrated_lufs+t.plan.applied_db,t.plan.peak_limited,t.plan.boost_limited);
         library.insert(*id,t);
     }
+    eprintln!("[cuewire] loudness startup tracks={} elapsed_ms={}",library.len(),started.elapsed().as_millis());
     Ok(library)
 }
 #[cfg(test)]
@@ -116,6 +223,40 @@ mod tests{
     use super::*;
     const EXAMPLE:&str="Summary:\n Integrated loudness:\n I: -70.0 LUFS\n True peak:\n Peak: -inf dBFS\n\
 Summary:\n Integrated loudness:\n I: -12.3 LUFS\n Threshold: -22.3 LUFS\n Loudness range:\n LRA: 4.0 LU\n True peak:\n Peak: -0.2 dBFS\n";
+    #[test]
+    fn cache_roundtrip_invalidation_and_corruption(){
+        let root=std::env::temp_dir().join(format!("cuewire-test-cache-{}-{}",
+            std::process::id(),CACHE_TEMP.fetch_add(1,Ordering::Relaxed)));
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root,fs::Permissions::from_mode(0o700)).unwrap();
+        struct Temp(PathBuf);
+        impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let _cleanup=Temp(root.clone());
+        let path=root.join("source");
+        fs::write(&path,b"source contents").unwrap();
+        let file=File::open(&path).unwrap();
+        let stamp=FileStamp::of(&file).unwrap();
+        let mut c=Cache{root,identity:"test-analyzer-A".into(),uid:unsafe{getuid()},verify:false};
+        let measured=Measurement{integrated_lufs:-12.3,true_peak_dbtp:-0.2};
+        let original=track(stamp,"a".repeat(64),measured).unwrap();
+        assert!(c.read(stamp).is_none());
+        c.write(&original).unwrap();
+        let hit=c.read(stamp).unwrap();
+        assert_eq!(hit.measured,original.measured);
+        assert_eq!(hit.sha256,original.sha256);
+        assert_eq!(hit.plan,original.plan);
+        assert_eq!(hit.local_plan,original.local_plan);
+        c.identity="test-analyzer-B".into();
+        assert!(c.read(stamp).is_none());
+        c.identity="test-analyzer-A".into();
+        fs::write(c.entry(stamp),b"bad record").unwrap();
+        assert!(c.read(stamp).is_none());
+        c.write(&original).unwrap();
+        fs::write(&path,b"changed source contents").unwrap();
+        let changed=FileStamp::of(&file).unwrap();
+        assert_ne!(stamp,changed);
+        assert!(c.read(changed).is_none());
+    }
     #[test]
     fn reads_final_summary_and_units(){
         assert_eq!(parse_summary(EXAMPLE).unwrap(),Measurement{

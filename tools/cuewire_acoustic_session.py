@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import cuewire_crash as crash
 
 SOURCE="cuewire-m91-e-source"
 CAPTURE="cuewire-m91-e-capture"
@@ -77,13 +78,16 @@ def launch(mic,python,bridge):
         raise RuntimeError("Acoustic mode requires a physical ALSA source")
     if any(props(r).get("node.name") in (SOURCE,CAPTURE) for r in graph()):
         raise RuntimeError("Existing F nodes; refusing takeover")
-    fd=os.memfd_create("cuewire-acoustic-diagnostics",0)
+    fd=crash.open_log("acoustic.log")
     child=None
     try:
         script=Path(__file__).resolve().with_name("voice_m91_terminal.py")
+        started=time.monotonic()
         child=subprocess.Popen([str(python),str(script),"--mic",mic,
                                 "--bridge",str(bridge),"--acoustic"],
-                               stdin=subprocess.DEVNULL,stdout=fd,stderr=fd)
+                               stdin=subprocess.DEVNULL,stdout=fd,stderr=fd,
+                               env={**os.environ,"PYTHONFAULTHANDLER":"1","PYTHONUNBUFFERED":"1"})
+        crash.event("acoustic-start",child_pid=child.pid)
         end=time.monotonic()+10
         while time.monotonic()<end:
             if child.poll() is not None:raise RuntimeError("F exited during startup")
@@ -91,15 +95,22 @@ def launch(mic,python,bridge):
             if pids and own_nodes(graph(),mic,pids):break
             time.sleep(.1)
         else:raise RuntimeError("F graph did not acquire exact physical input")
+        elapsed=round((time.monotonic()-started)*1000)
+        crash.event("acoustic-ready",native_pids=sorted(pids),elapsed_ms=elapsed)
+        print(f"[cuewire] Acoustic ready: {elapsed/1000:.3f}s",flush=True)
         yield child
     finally:
         try:
             if child is not None:
+                if child.poll() is not None:
+                    crash.failure("acoustic-premature-exit",returncode=child.poll())
                 if child.poll() is None:
                     child.terminate()
                     try:child.wait(timeout=3)
                     except subprocess.TimeoutExpired:
+                        crash.failure("acoustic-cleanup-timeout")
                         child.kill();child.wait(timeout=2)
+                crash.event("acoustic-cleanup",returncode=child.poll())
                 os.lseek(fd,0,os.SEEK_SET)
                 # Aggregate diagnostics only, no PCM or input event logs.
                 print(os.read(fd,16384).decode("utf-8","replace"),flush=True)

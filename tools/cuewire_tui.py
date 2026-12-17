@@ -177,6 +177,8 @@ class Model:
     active_cue: int | None = None
     waiting_quit: bool = False
     terminated: bool = False
+    termination_reason: str | None = None
+    termination_failure: str | None = None
     motion: bool = True
     mono: bool = False
     demo_keymap: dict[str,str] | None = None
@@ -191,6 +193,10 @@ class Model:
         "M7.1: simulated operator console",
         "No physical device or socket opened",
     ])
+
+    def fail_exit(self,reason:str)->None:
+        self.termination_failure=reason
+        self.terminated=True
 
     def add(self,message:str)->None:
         # Messages are internal status only, not key/text history, no file IO.
@@ -365,7 +371,7 @@ class LiveModel(Model):
                 self.add("OFFLINE: " + self.backend.short(self.report.message, 74))
         if self.managed and was_online and not self.report.connected:
             self.add("MANAGED: engine lost; ending whole owned session")
-            self.terminated = True
+            self.fail_exit("control connection lost: "+self.backend.short(self.report.message,180))
 
     def execute(self, cmd: str) -> None:
         """Fail-closed real remote actions, NEVER simulate successful playback."""
@@ -388,6 +394,7 @@ class LiveModel(Model):
                 self.add("ERROR quit: " + self.backend.short(exc, 62))
                 return
             self.add("LIVE: engine acknowledged quit; process cleanup not verified")
+            self.termination_reason = "quit"
             self.terminated = True
             return
         if entered in ("", "status"):
@@ -436,6 +443,8 @@ class LiveModel(Model):
             self.add("MANAGED: session ending; engine cleanup follows"
                      if self.managed else
                      "LIVE: operator console closing; engine left running")
+            if not self.terminated:
+                self.termination_reason = "exit"
             self.terminated = True
         elif entered == "quit":
             self.refresh()
@@ -718,6 +727,7 @@ def apply_key(model:Model,key:str)->None:
     """Deterministic focus/command state machine; no OS or device effects."""
     if model.terminated:return
     if key in ("CTRL_C","CTRL_D"):
+        model.termination_reason="ctrl-c" if key=="CTRL_C" else "ctrl-d"
         model.terminated=True
         return
     if key in ("TAB","BACKTAB","UP","DOWN","LEFT","RIGHT"):
@@ -899,7 +909,10 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
     capture_frame=None
     # Normal termination, Ctrl+C in the raw TTY, SIGTERM and SIGHUP
     # all restore the terminal. SIGKILL is inherently uncatchable.
-    def end_from_signal(_signum,_frame):
+    received_signal=None
+    def end_from_signal(signum,_frame):
+        nonlocal received_signal
+        received_signal=signum
         raise KeyboardInterrupt
     prior={}
     for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
@@ -920,8 +933,10 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                         and now-state.last_refresh>=poll_interval):
                     state.refresh()
                     last_frame=0.0
+                if state.terminated:break
                 if work is not None and work.tick(now):
                     last_frame=0.0
+                if state.terminated:break
                 w,h=shutil.get_terminal_size((100,32))
                 if (w,h)!=last_size:
                     sys.stdout.write("\x1b[2J")
@@ -942,7 +957,9 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                 ready,_,_=select.select([sys.stdin.fileno()],[],[],.045)
                 if ready:
                     data=os.read(sys.stdin.fileno(),256)
-                    if not data:break
+                    if not data:
+                        if managed:raise RuntimeError("Managed terminal EOF without explicit stop")
+                        break
                     for key in reader.feed(data):
                         if key=="F12" and capture_dir and not mono:
                             if capture_frame is not None:
@@ -967,6 +984,11 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                         last_key=now
                         last_frame=0.0
     except KeyboardInterrupt:
+        if managed:
+            if received_signal != signal.SIGINT:
+                raise RuntimeError(f"Managed TUI interrupted by signal {received_signal} without stop")
+            import cuewire_crash as crash
+            crash.stop("sigint")
         return 130
     finally:
         try:
@@ -975,6 +997,12 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
         finally:
             for sig,previous in prior.items():
                 signal.signal(sig,previous)
+    if managed:
+        if state.termination_reason is None or state.termination_failure is not None:
+            raise RuntimeError("Managed UI terminated without explicit operator exit: "+
+                               (state.termination_failure or "unknown"))
+        import cuewire_crash as crash
+        crash.stop(state.termination_reason)
     return 0
 
 

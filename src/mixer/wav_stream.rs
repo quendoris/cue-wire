@@ -118,6 +118,10 @@ pub struct FileStamp {
     dev:u64, ino:u64, len:u64, mtime:i64, mtime_ns:i64, ctime:i64, ctime_ns:i64,
 }
 impl FileStamp {
+    /// Stable local cache identity; not a cryptographic content proof.
+    pub fn cache_key(&self)->String {
+        format!("{}-{}-{}-{}-{}-{}-{}",self.dev,self.ino,self.len,self.mtime,self.mtime_ns,self.ctime,self.ctime_ns)
+    }
     pub fn of(file:&File)->io::Result<Self>{
         use std::os::unix::fs::MetadataExt;
         let m=file.metadata()?;

@@ -687,10 +687,24 @@ fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
     println!("[cuewire] select the named CueWire Microphone in Steam/game settings");
     let mut ended=false;
     let mut runtime_error=None;
+    let runtime_started=Instant::now();
+    let mut reported_cue=manager.active_cue();
     while !ended && !INTERRUPTED.load(Ordering::SeqCst){
         if let Err(e)=manager.poll(){runtime_error=Some(e);break;}
+        if manager.active_cue()!=reported_cue{
+            eprintln!("[cuewire/event] elapsed_ms={} cue-transition {:?} -> {:?}",runtime_started.elapsed().as_millis(),reported_cue,manager.active_cue());
+            reported_cue=manager.active_cue();
+        }
         for message in [rx.try_recv().ok(),in_rx.try_recv().ok()].into_iter().flatten(){
             let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Scope|Control::Normalization(_)|Control::Capture(_)|Control::CapturePoll|Control::PreparePoll|Control::PrepareTrack(..)|Control::Hotkey(..));
+            // Semantic control only: never record raw keys or chord strings.
+            match &message.command {
+                Control::Play(n)|Control::Toggle(n)|Control::Tap(n)|Control::Hotkey(n,..)=>
+                    eprintln!("[cuewire/event] elapsed_ms={} cue-request id={n}",runtime_started.elapsed().as_millis()),
+                Control::Stop=>eprintln!("[cuewire/event] elapsed_ms={} cue-stop",runtime_started.elapsed().as_millis()),
+                Control::Quit=>eprintln!("[cuewire/event] elapsed_ms={} engine-quit-request",runtime_started.elapsed().as_millis()),
+                _=>{}
+            }
             let (response,quit)=manager.apply(message.command);
             if let Some(answer)=message.answer {let _=answer.send(response.clone());}
             if !quiet {println!("[cuewire] {response}");}
@@ -698,6 +712,10 @@ fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
         }
         if !ended && !INTERRUPTED.load(Ordering::SeqCst){
             manager.flush_group_timeout(Instant::now());
+        }
+        if manager.active_cue()!=reported_cue{
+            eprintln!("[cuewire/event] elapsed_ms={} cue-transition {:?} -> {:?}",runtime_started.elapsed().as_millis(),reported_cue,manager.active_cue());
+            reported_cue=manager.active_cue();
         }
         thread::sleep(Duration::from_millis(if pcm {1} else {25}));
     }

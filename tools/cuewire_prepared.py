@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 import cuewire_bootstrap as bootstrap
@@ -88,6 +89,7 @@ def prepare(a):
 
 def run(a):
     # No compiler, pip, installer, implicit repair or network in this path.
+    started=time.monotonic()
     secure_work()
     if MANIFEST.is_symlink() or not MANIFEST.is_file():
         raise RuntimeError("No completed prepared manifest; run explicit prepare")
@@ -110,8 +112,10 @@ def run(a):
     for flag in ("mono", "no_motion"):
         if getattr(a, flag):
             args.append("--" + flag.replace("_", "-"))
-    os.environ.update(PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1")
-    print("[cuewire/prepared] Verified prepared executables; no build/install", flush=True)
+    os.environ.update(PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1",
+                      CUEWIRE_PREPARED_REVISION=data["commit"],
+                      CUEWIRE_PREPARED_ENGINE_SHA256=data["engine_sha256"])
+    print(f"[cuewire/prepared] Verified prepared executables in {time.monotonic()-started:.3f}s; no build/install", flush=True)
     os.execv(sys.executable, args)
 
 

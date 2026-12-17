@@ -103,7 +103,10 @@ pub fn prepare(config:&Config)->Result<Library,String>{
         let t=analyze(path).map_err(|e|format!("cue {id}: {e}"))?;
         eprintln!("[cuewire] cue {id}: I={:.1} LUFS TP={:.1} dBTP gain={:+.1} dB SHA256={}",
             t.measured.integrated_lufs,t.measured.true_peak_dbtp,t.plan.applied_db,t.sha256);
-        eprintln!("[cuewire] cue {id}: local gain={:+.1} dB; target=-8.3 LUFS before local slider",t.local_plan.applied_db);
+        eprintln!("[cuewire] cue {id}: local gain={:+.1} dB; predicted={:.1} LUFS target=-8.3 LUFS peak_limited={} boost_limited={}; send stereo proxy={:.1} LUFS peak_limited={} boost_limited={}",
+            t.local_plan.applied_db,t.measured.integrated_lufs+t.local_plan.applied_db,
+            t.local_plan.peak_limited,t.local_plan.boost_limited,
+            t.measured.integrated_lufs+t.plan.applied_db,t.plan.peak_limited,t.plan.boost_limited);
         library.insert(*id,t);
     }
     Ok(library)

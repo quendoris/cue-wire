@@ -311,6 +311,13 @@ def stop_engine(child:subprocess.Popen)->None:
                  "--signal=SIGKILL",SCOPE],timeout=2.0)
 
 
+def diagnostic_tail(fd:int,limit:int=8192)->str:
+    """Read the latest anonymous diagnostics without changing the writer offset."""
+    end=os.fstat(fd).st_size
+    data=os.pread(fd,min(end,limit),max(0,end-limit)).decode("utf-8","replace")
+    return "".join(ch if ch.isprintable() or ch=="\n" else " " for ch in data).strip()
+
+
 def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
                no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False,acoustic_child=None,library_folder=None)->int:
     """Start supervisor and TUI IN THE SAME verified transient cgroup."""
@@ -345,11 +352,9 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
             else:
                 wait_live(child,mic,monitor)
         except SessionError:
-            os.lseek(logfd,0,os.SEEK_SET)
-            detail=os.read(logfd,4096).decode("utf-8","replace")
-            safe="".join(ch if ch.isprintable() else " " for ch in detail)
-            if safe:
-                print("CueWire Rust startup diagnostics: "+safe[-1500:],
+            detail=diagnostic_tail(logfd)
+            if detail:
+                print("CueWire Rust startup diagnostics:\n"+detail,
                       file=sys.stderr)
             raise
         import cuewire_tui
@@ -362,13 +367,8 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
                                             cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None),
                                             restore_state=True,initial_folder=library_folder)
             except RuntimeError:
-                if child.poll() is not None:
-                    end=os.lseek(logfd,0,os.SEEK_END)
-                    os.lseek(logfd,max(0,end-4096),os.SEEK_SET)
-                    detail=os.read(logfd,4096).decode("utf-8","replace")
-                    print("PCM runtime diagnostics: "+"".join(
-                        ch if ch.isprintable() else " " for ch in detail)[-1500:],
-                        file=sys.stderr)
+                print(f"[cuewire] engine exit={child.poll()} acoustic exit={acoustic_child.poll() if acoustic_child is not None else 'disabled'}",file=sys.stderr,flush=True)
+                print("PCM runtime diagnostics:\n"+diagnostic_tail(logfd),file=sys.stderr,flush=True)
                 raise
         if workspace:
             return cuewire_tui.run_demo(no_motion=no_motion,mono=mono,
@@ -444,11 +444,17 @@ def run_with_hotkeys(args:list[str])->int:
             # shutdown. Never leave its nice/timeout/ffmpeg children behind.
             try:
                 if scope_active():
-                    if not scope_marked():raise SessionError("Refusing cleanup of unmarked scope")
-                    killed=command(["systemctl","--user","kill","--kill-whom=cgroup",
-                                    "--signal=SIGKILL",SCOPE],timeout=2.0)
-                    if killed.returncode and scope_active():raise SessionError("Remaining scoped processes not killed")
-            except (SessionError,OSError) as exc:
+                    if not scope_marked():
+                        # --collect can remove the scope between two queries.
+                        # Do not kill anything without its marker. Accept only
+                        # an independently verified inactive/failed state.
+                        hotkeys.require_inactive()
+                    else:
+                        killed=command(["systemctl","--user","kill","--kill-whom=cgroup",
+                                        "--signal=SIGKILL",SCOPE],timeout=2.0)
+                        if killed.returncode:
+                            hotkeys.require_inactive()
+            except (SessionError,hotkeys.HotkeyError,OSError) as exc:
                 print("[cuewire] SCOPE CLEANUP NOT VERIFIED: "+str(exc),file=sys.stderr)
                 outcome=2
             try:

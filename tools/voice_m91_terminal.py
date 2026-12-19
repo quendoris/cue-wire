@@ -8,8 +8,7 @@ import selectors
 import signal
 import socket
 import subprocess
-from voice_m91_e_bridge import ReturnShadow
-from voice_m91_shadow import PacketDecoder, PIPE_CAP, READ_SIZE
+import time
 
 
 def physical_serial(objects, name):
@@ -31,19 +30,11 @@ def physical_serial(objects, name):
 
 
 def run_foreground(binary, serial, stopping, *, engine_factory=None, acoustic=False):
-    if acoustic:
-        from voice_m92_active_return import AcousticReturn
-        if engine_factory is None:
-            from voice_m92_acoustic_preview import AcousticE
-            engine_factory=AcousticE
-        engine=engine_factory()
-    else:
-        if engine_factory is None:
-            from voice_m89_sparse import SparseCompactStream
-            engine_factory=SparseCompactStream
-        engine=engine_factory(0, profile='strong')
+    # Register the native microphone before importing the optional DSP.
+    # The C bridge publishes coordinate-correct dry PCM during warm-up.
     binary = Path(binary).resolve(strict=True)
-    decoder = PacketDecoder()
+    from voice_m98_wire import PIPE_CAP
+    started=time.monotonic()
     if stopping():
         return {'interrupted': True, 'native_started': False}
     proc = None
@@ -60,7 +51,24 @@ def run_foreground(binary, serial, stopping, *, engine_factory=None, acoustic=Fa
             raise RuntimeError('unexpected pipe capacity')
         for fd in (incoming, outgoing):
             os.set_blocking(fd, False)
-        shadow = AcousticReturn(engine, outgoing) if acoustic else ReturnShadow(engine, outgoing)
+        from voice_m91_shadow import PacketDecoder, READ_SIZE, HEADER
+        decoder=PacketDecoder(acoustic=acoustic)
+        origin=previous_calls=previous_published=resets=0
+        if acoustic:
+            from voice_m92_active_return import AcousticReturn
+            if engine_factory is None:
+                from voice_m92_acoustic_preview import AcousticE
+                engine_factory=AcousticE
+            engine=engine_factory()
+            shadow=AcousticReturn(engine,outgoing,stopping=stopping)
+            print(f"[cuewire] acoustic worker ready in {time.monotonic()-started:.3f}s",flush=True)
+        else:
+            from voice_m91_e_bridge import ReturnShadow
+            if engine_factory is None:
+                from voice_m89_sparse import SparseCompactStream
+                engine_factory=SparseCompactStream
+            engine=engine_factory(0, profile='strong')
+            shadow=ReturnShadow(engine,outgoing)
         with selectors.DefaultSelector() as sel:
             sel.register(incoming, selectors.EVENT_READ)
             while not stopping():
@@ -75,11 +83,25 @@ def run_foreground(binary, serial, stopping, *, engine_factory=None, acoustic=Fa
                 for a, pcm in decoder.feed(data):
                     if stopping():
                         break
-                    shadow.push(a, pcm)
+                    if pcm is None:
+                        # Only an explicit forward CWR1 marker can discard
+                        # old filter history. Echo it before new replies.
+                        if not acoustic or a<=origin+shadow.received:
+                            raise RuntimeError("invalid acoustic discontinuity")
+                        previous_calls+=shadow.calls
+                        previous_published+=shadow.published
+                        origin=a
+                        resets+=1
+                        engine=engine_factory()
+                        shadow=AcousticReturn(engine,outgoing,origin=a,stopping=stopping)
+                        shadow.send(HEADER.pack(b'CWR1',0,a))
+                        continue
+                    shadow.push(a-origin, pcm)
         if stopping():
             result={'interrupted': True, 'native_pid': proc.pid,
-                    'input_samples_observed': shadow.received,
-                    'returned_to_pipe_frames': shadow.published,
+                    'input_coordinate': origin+shadow.received, 'acoustic_resyncs':resets,
+                    'input_samples_observed':shadow.received,
+                    'returned_to_pipe_frames':previous_published+shadow.published,
                     'complete_session_verified': False}
             if acoustic:result.update(shadow.active_report())
             else:result['output_samples_verified']=shadow.emitted
@@ -91,13 +113,18 @@ def run_foreground(binary, serial, stopping, *, engine_factory=None, acoustic=Fa
                         'complete_session_verified': False}
             raise RuntimeError('native bridge failed')
         shadow.finalizing = True
-        result = shadow.finish()
-        if decoder.cursor != shadow.received or decoder.blocks != shadow.calls:
+        if acoustic and resets and not shadow.received:
+            # The consumer left between reset acknowledgement and new input.
+            result=dict(input_samples=0,output_samples=0,**shadow.active_report())
+        else:
+            result = shadow.finish()
+        if decoder.cursor != origin+shadow.received or decoder.blocks != previous_calls+shadow.calls:
             raise RuntimeError('decoder/shadow count mismatch')
         if not acoustic and (engine.nonzero_weights or engine.active_tiles or engine.spectrum.analysis_count or engine.spectrum.synthesis_count):
             raise RuntimeError('unapproved spectral correction')
-        result.update(interrupted=False, complete_session_verified=True,
-                      returned_to_pipe_frames=shadow.published, native_pid=proc.pid)
+        result.update(interrupted=False, complete_session_verified=resets==0,
+                      acoustic_resyncs=resets,epoch_origin=origin,
+                      returned_to_pipe_frames=previous_published+shadow.published, native_pid=proc.pid)
         return result
     finally:
         if proc is not None:

@@ -1,0 +1,4 @@
+wav wave w64 flac mp3 mp2 mp1 mpa aac adts m4a m4b m4r alac mp4 mov 3gp 3g2
+ogg oga opus spx ogv webm mka mkv wma asf aif aiff aifc caf au snd
+ac3 eac3 ec3 dts dtshd thd truehd mlp ape tak tta wv mpc mpc8 shn
+amr awb dsf dff oma aa3 ra rm voc qcp ircam sox sph qoa vqf loas latm

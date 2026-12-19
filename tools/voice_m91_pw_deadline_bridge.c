@@ -19,6 +19,7 @@
 #include <spa/param/audio/format-utils.h>
 #include <spa/buffer/meta.h>
 #include "voice_m92_active.h"
+#include "voice_m98_transport.h"
 
 struct session;
 struct endpoint {
@@ -32,6 +33,7 @@ struct session {
     struct bridge_ring ring,raw;
     struct deadline_stats deadline;
     struct active_stats active_stats;
+    struct acoustic_link link;
     bool acoustic;
     int pcm_fd;
     uint64_t sent,stamp[BRIDGE_CAP],age_count,age_min,age_max;
@@ -100,8 +102,16 @@ static bool send_pcm(struct session *s,const uint8_t *src,uint32_t cap,
                      uint32_t offset,uint32_t n)
 {
     uint64_t stamp=now_ns();
-    if(!stamp || s->sent-s->raw.out>BRIDGE_CAP-n || s->sent-s->ring.in>BRIDGE_CAP-n || UINT64_MAX-s->sent<n)return false;
+    if(!stamp || s->sent-s->raw.out>BRIDGE_CAP-n || UINT64_MAX-s->sent<n)return false;
+    if(!s->acoustic && s->sent-s->ring.in>BRIDGE_CAP-n)return false;
     if(s->raw.in!=s->sent || !bridge_push(&s->raw,src,cap,offset,2*n))return false;
+    if(s->acoustic){
+        for(uint32_t j=0;j<n;j++)s->stamp[(s->sent+j)%BRIDGE_CAP]=stamp;
+        s->sent+=n;
+        bool ok=acoustic_flush(s->pcm_fd,&s->link,&s->raw);
+        s->capture_packets=s->link.packets;
+        return ok;
+    }
     uint32_t pos=offset%cap;
     while(n){
         uint32_t k=n>512?512:n;
@@ -134,8 +144,13 @@ static bool drain_wet(struct session *s)
             uint32_t n=0;uint64_t a=0;
             for(unsigned j=0;j<4;j++)n|=(uint32_t)p[4+j]<<(8*j);
             for(unsigned j=0;j<8;j++)a|=(uint64_t)p[8+j]<<(8*j);
+            if(s->acoustic && !memcmp(p,"CWR1",4)){
+                if(n || !acoustic_ack(&s->link,&s->ring,&s->raw,a))return false;
+                pos+=16;continue;
+            }
+            uint64_t limit=s->acoustic?s->link.submitted:s->sent;
             if(memcmp(p,"CWP1",4) || !n || n>512 || a!=s->ring.in ||
-               a>s->sent || n>s->sent-a)return false;
+               a>limit || n>limit-a)return false;
             size_t bytes=16+2*n;
             if(s->pending_n-pos<bytes)break;
             if(!deadline_return(&s->ring,&s->raw,&s->deadline,p+16,n))return false;
@@ -179,7 +194,9 @@ static void process_input(struct endpoint *e,struct pw_buffer *b)
     }
     s->have_tick=true;s->prev_tick=t.ticks;s->prev_n=n;
     if(!send_pcm(s,d->data,d->maxsize,c->offset,n)){
-        stop(s,"capture pipe or outstanding PCM capacity");return;
+        stop(s,s->link.write_errno?"acoustic capture pipe write failed":
+            s->acoustic?"raw capture capacity or coordinate fault":
+            "capture pipe or outstanding PCM capacity");return;
     }
     if(pw_stream_queue_buffer(e->stream,b)<0){stop(s,"capture queue failed");return;}
     s->input_blocks++;update_size(&s->input_min,&s->input_max,n);
@@ -352,7 +369,7 @@ cleanup:
     pw_main_loop_destroy(s.loop);pw_deinit();close(fd);alarm(0);
     bool ok=!s.fault && !s.ring.fault && !s.raw.fault && s.raw.started && s.raw.out>0 &&
             s.raw.in==s.sent && s.raw.out==s.deadline.wet_frames+s.deadline.dry_frames &&
-            s.ring.out==s.deadline.wet_frames+s.deadline.discarded_return_frames &&
+            s.ring.out==s.deadline.wet_frames+s.deadline.discarded_return_frames+s.link.skipped &&
             s.age_count==s.raw.out &&
             (s.timed_out || s.interrupted || s.consumer_left);
     printf("{\n  \"schema\":\"cuewire-M9.1f-deadline-bridge-v1\",\n  \"ok\":%s,\n  \"fault\":",
@@ -365,7 +382,7 @@ cleanup:
     BOOL("timed_out",s.timed_out);BOOL("interrupted",s.interrupted);
     BOOL("foreground",s.foreground);BOOL("correction_enabled",s.acoustic);
     U64("prearm_discarded_frames",s.prearm_frames);
-    U64("input_frames",s.sent);U64("returned_frames",s.ring.in);U64("output_pcm_frames",s.raw.out);
+    U64("input_frames",s.sent);U64("returned_frames",s.ring.in-s.link.skipped);U64("output_pcm_frames",s.raw.out);
     U64("unpublished_tail_frames",s.sent-s.raw.out);
     U64("startup_silence_frames",s.ring.start_frames);
     U64("startup_silence_blocks",s.ring.start_blocks);
@@ -376,6 +393,10 @@ cleanup:
     U64("output_min_frames",s.output_min);U64("output_max_frames",s.output_max);
     U64("no_buffer",s.no_buffer);U64("zero_requested",s.zero_requested);
     U64("flagged_input",s.flagged_input);U64("clock_faults",s.clock_faults);
+    U64("capture_backpressure_events",s.link.pressure);
+    U64("acoustic_resyncs",s.link.resets);
+    U64("acoustic_skipped_frames",s.link.skipped);
+    U64("capture_write_errno",s.link.write_errno);
     U64("capture_packets",s.capture_packets);U64("wet_packets",s.wet_packets);
     U64("publication_age_count",s.age_count);U64("publication_age_min_ns",s.age_min);
     U64("publication_age_max_ns",s.age_max);

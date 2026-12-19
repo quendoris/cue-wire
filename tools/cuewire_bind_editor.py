@@ -10,6 +10,7 @@ import time
 import stat
 import struct
 import cuewire_keymap as keys
+import cuewire_audio as audio
 
 SCHEMA="cuewire-binding-groups-v2"
 PROFILE=keys.DIRECTORY/"cuewire-binding-groups-v2.json"
@@ -144,8 +145,8 @@ def validate(groups,stop,free):
         tracks=g["tracks"]
         if not isinstance(tracks,list) or not 1<=len(tracks)<=LIMIT:raise ValueError("Invalid track group")
         for p in tracks:
-            if not isinstance(p,str) or not Path(p).is_absolute() or Path(p).suffix.lower()!=".wav" or p in files:
-                raise ValueError("Invalid or multiply assigned WAV path")
+            if not isinstance(p,str) or not Path(p).is_absolute() or not audio.supported(p) or p in files:
+                raise ValueError("Invalid or multiply assigned audio path")
             files.add(p)
         seen.append(seq);out.append({"gesture":list(seq),"tracks":list(tracks)})
     if len(files)>LIMIT:raise ValueError("Too many assigned tracks")
@@ -200,7 +201,7 @@ class Editor:
             for i,e in enumerate(it,1):
                 if i>LIMIT:raise ValueError("Directory exceeds 512 entries")
                 if e.is_dir(follow_symlinks=False):dirs.append(Path(e.path))
-                elif e.name.lower().endswith(".wav") and e.is_file(follow_symlinks=False):
+                elif audio.supported(e.name) and e.is_file(follow_symlinks=False):
                     f=Path(e.path);st=e.stat(follow_symlinks=False)
                     files.append(f);meta[f]=(st.st_size,st.st_mtime_ns)
         if self.on_folder is not None:self.on_folder(str(p))
@@ -208,7 +209,7 @@ class Editor:
         self.files=files;self.meta=meta;self.selected.clear()
         self.offset=self.tree_offset=self.cursor=0
         self.binding=False;self.pending=[];self.search="";self.field=None;self.text=""
-        self.message=f"{len(files)} WAV files; nothing played"
+        self.message=f"{len(files)} audio files · no playback"
 
     def items(self):
         order=sorted(self.files,key=lambda p:(p.name.casefold(),p.name))
@@ -506,7 +507,7 @@ def paint(e,canvas):
         target(3,start_y+i,left,1,(".. / " if p==getattr(e.folder,"parent",None) else "|- ")+p.name,"dir",p)
     items=e.items()
     if not items:
-        canvas.write(left+5,start_y,"No matching tracks" if query or e.filter else "No WAV tracks",ui.MUTED,maxlen=w-left-8)
+        canvas.write(left+5,start_y,"No matching tracks" if query or e.filter else "No audio tracks",ui.MUTED,maxlen=w-left-8)
     cols=1 if e.layout==1 else 2 if e.layout in (0,3) else 3
     stride=1 if e.layout in (0,1) else 2 if e.layout==2 else 3
     stride=min(stride,rows)

@@ -88,7 +88,7 @@ def render_legacy(items):
     for key,cmd,description in items:
         if key=="SUPER+C":
             # p bypasses game-requested keybind inhibition. No lockscreen bind.
-            lines.append(f"bindip = SUPER, C, exec, {cmd} # {description}")
+            lines.append(f"bindp = SUPER, C, exec, {cmd} # {description}")
         else:
             lines.append(f"bindi = , {key}, exec, {cmd} # {description}")
     return "\n".join(lines)+"\n"

@@ -1,4 +1,4 @@
-//! M8.2b: explicit local WAV -> one 48kHz f32le stereo pipe.
+//! Local audio -> one 48kHz f32le stereo pipe.
 //! FFmpeg supplies the band-limited resampler; no new Cargo dependency.
 //! Call pump outside the audio callback. No threads, device access or files
 //! written. The caller owns the decoder in the existing session scope.
@@ -88,6 +88,27 @@ pub fn args(channels:u16)->Result<Vec<&'static str>,Error>{
             "-f","f32le","pipe:1"])
 }
 
+// Only self-contained local formats. fd: retains seeking for MP4/M4A
+// indexes at EOF. Never pass a filename/URL or allow nested file, network,
+// playlist or concat input. Use identical filters for measurement and play.
+pub fn audio_args(path:&Path,file:&mut File)->Result<(Option<Format>,Vec<&'static str>),Error>{
+    if !crate::supported_audio_path(path){return Err(Error::Format);}
+    if matches!(path.extension().and_then(|s|s.to_str()),Some(ext) if
+        ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("wave")){
+        let fmt=inspect(file)?;
+        return Ok((Some(fmt),args(fmt.channels)?));
+    }
+    const DEMUXERS:&str=concat!(
+        "w64,flac,mp3,aac,mov,ogg,matroska,asf,aiff,caf,au,ac3,eac3,dts,dtshd,",
+        "truehd,mlp,ape,tak,tta,wv,mpc,mpc8,shn,amr,amrnb,amrwb,dsf,iff,oma,rm,",
+        "voc,qcp,ircam,sox,nistsphere,qoa,vqf,loas");
+    Ok((None,vec!["-nostdin","-hide_banner","-loglevel","error","-xerror",
+        "-threads","1","-filter_threads","1","-protocol_whitelist","fd",
+        "-format_whitelist",DEMUXERS,"-i","fd:","-map","0:a:0","-vn","-sn","-dn",
+        "-af","aresample=48000:filter_size=64:phase_shift=10:cutoff=0.95:ochl=stereo:clev=1",
+        "-ac","2","-ar","48000","-c:a","pcm_f32le","-f","f32le","pipe:1"]))
+}
+
 // Linux fcntl constants (Arch x86_64). Only our owned stdout pipe is changed.
 unsafe extern "C" {fn fcntl(fd:i32,cmd:i32,...)->i32;}
 fn nonblocking(pipe:&ChildStdout)->io::Result<()> {
@@ -108,7 +129,7 @@ pub struct WavDecoder {
     decoder:Decoder,
     eof:bool,
     done:bool,
-    pub format:Format,
+    pub format:Option<Format>,
 }
 
 /// File identity for a session-bound loudness measurement. Detects
@@ -143,11 +164,11 @@ impl WavDecoder {
     }
     pub fn open_checked(path:&Path,ticket:Ticket,stamp:Option<FileStamp>)->Result<Self,Error> {
         let mut file=open_regular(path)?;
-        let format=inspect(&mut file)?;
+        let (format,decoder_args)=audio_args(path,&mut file)?;
         if let Some(expected)=stamp {
             if FileStamp::of(&file)?!=expected {return Err(Error::ChangedSource);}
         }
-        let mut child=Command::new("ffmpeg").args(args(format.channels)?)
+        let mut child=Command::new("ffmpeg").args(decoder_args)
             .stdin(Stdio::from(file)).stdout(Stdio::piped())
             .stderr(Stdio::null()).spawn()?;
         let pipe=child.stdout.take().expect("piped stdout");

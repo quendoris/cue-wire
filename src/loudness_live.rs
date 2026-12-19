@@ -149,8 +149,8 @@ fn analyze_with_priority(path:&Path,low_priority:bool)->Result<Track,String>{
     let started=Instant::now();
     let mut file=wav_stream::open_regular(path).map_err(err)?;
     let stamp=FileStamp::of(&file).map_err(err)?;
-    let fmt=wav_stream::inspect(&mut file).map_err(err)?;
-    if fmt.frames*1000 < u64::from(fmt.rate)*400 {
+    let (fmt,args)=wav_stream::audio_args(path,&mut file).map_err(err)?;
+    if fmt.is_some_and(|f| f.frames*1000 < u64::from(f.rate)*400) {
         return Err("track shorter than the 400ms loudness gate".into());
     }
     let cached=cache();
@@ -177,7 +177,6 @@ fn analyze_with_priority(path:&Path,low_priority:bool)->Result<Track,String>{
     }
     let sha256=match verified_hash{Some(hash)=>hash,None=>hash_open(&mut file,low_priority)?};
     file.seek(SeekFrom::Start(0)).map_err(err)?;
-    let args=wav_stream::args(fmt.channels).map_err(err)?;
     let filter_index=args.iter().position(|a|*a=="-af").ok_or("missing playback filter")?;
     let filter=format!("{},aformat=sample_fmts=flt,ebur128=peak=true:framelog=verbose",
         args[filter_index+1]);
@@ -206,7 +205,14 @@ pub fn prepare(config:&Config)->Result<Library,String>{
         if crate::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst){
             return Err("analysis interrupted".into());
         }
-        let t=analyze(path).map_err(|e|format!("cue {id}: {e}"))?;
+        let t=match analyze(path){
+            Ok(t)=>t,
+            Err(e)=>{
+                // A failed import must neither kill the mic nor play without a plan.
+                eprintln!("[cuewire] rejected cue {id}: {e}");
+                continue;
+            }
+        };
         eprintln!("[cuewire] cue {id}: I={:.1} LUFS TP={:.1} dBTP gain={:+.1} dB SHA256={}",
             t.measured.integrated_lufs,t.measured.true_peak_dbtp,t.plan.applied_db,t.sha256);
         eprintln!("[cuewire] cue {id}: local gain={:+.1} dB; predicted={:.1} LUFS target=-8.3 LUFS peak_limited={} boost_limited={}; send stereo proxy={:.1} LUFS peak_limited={} boost_limited={}",
@@ -324,6 +330,34 @@ Summary:\n Integrated loudness:\n I: -12.3 LUFS\n Threshold: -22.3 LUFS\n Loudne
             let mut file=std::fs::OpenOptions::new().append(true).open(&a.0).unwrap();
             file.write_all(&[0]).unwrap();
             assert_ne!(FileStamp::of(&file).unwrap(),x.stamp);
+        }
+    }
+    #[test]
+    fn unavailable_track_does_not_prevent_microphone_start(){
+        let mut config=Config{mic:"mic".into(),monitor:"sink".into(),
+            cues:BTreeMap::new(),latency_ms:25};
+        config.cues.insert(9,PathBuf::from("/dev/null/invalid.mp3"));
+        assert!(prepare(&config).unwrap().is_empty());
+    }
+    #[test]
+    #[ignore = "requires FFmpeg with fd, flac, mp3, aac and opus, and coreutils"]
+    fn real_compressed_audio_analysis_and_decode(){
+        struct Folder(PathBuf);
+        impl Drop for Folder{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+        let path=std::env::temp_dir().join(format!("cuewire-audio-{}",std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let folder=Folder(path);
+        for ext in ["flac","mp3","m4a","opus"]{
+            let path=folder.0.join(format!("noise.{ext}"));
+            assert!(Command::new("ffmpeg").args(["-v","error","-nostdin","-f","lavfi","-i",
+                "anoisesrc=duration=0.65:seed=23:amplitude=0.1"]).arg(&path).status().unwrap().success());
+            let track=analyze_live(&path).unwrap();
+            assert!(track.measured.integrated_lufs.is_finite());
+            let mut input=wav_stream::open_regular(&path).unwrap();
+            let (_,args)=wav_stream::audio_args(&path,&mut input).unwrap();
+            let decoded=Command::new("ffmpeg").args(args).stdin(Stdio::from(input)).output().unwrap();
+            assert!(decoded.status.success() && decoded.stdout.len()>19200*8);
+            assert_eq!(decoded.stdout.len()%8,0);
         }
     }
     #[test]

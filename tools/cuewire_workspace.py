@@ -24,6 +24,7 @@ import cuewire_scope_view as scope
 import cuewire_pcm_controls as pcm
 import cuewire_console as protocol
 import cuewire_bind_editor as bind_editor
+import cuewire_audio as audio
 
 TABS=("Overview","Devices","Bindings","Library","Mixer","Diagnostics")
 GAIN_NAMES=("Voice","Music local","Music send","Master send")
@@ -46,7 +47,7 @@ def scan_wavs(folder:str)->tuple[Path,...]:
         for count,entry in enumerate(items,1):
             if count>MAX_ENTRIES:
                 raise ValueError("Folder exceeds 512 entries; choose a smaller folder")
-            if entry.name.lower().endswith(".wav") and entry.is_file(follow_symlinks=False):
+            if audio.supported(entry.name) and entry.is_file(follow_symlinks=False):
                 found.append(Path(entry.path))
     return tuple(sorted(found,key=lambda p:(p.name.casefold(),p.name)))
 
@@ -111,6 +112,11 @@ class Workspace:
         self.prepare_queue=[]
         self.prepare_poll_at=0.0
         self.prepare_confirm=None
+        self.watch=None
+        self.auto_import=False
+        self.auto_queue={}
+        self.auto_current=False
+        self.auto_timeouts=0
         self.capture_poll_at=0.0
         # Only the managed launcher knows the exact paths given to Rust.
         # Do not infer active filenames from an edited next-session profile.
@@ -152,14 +158,16 @@ class Workspace:
 
     def prepare_request(self,command):
         try:return protocol.request(command,timeout_seconds=.5)
-        except protocol.ConsoleError as exc:
+        except (protocol.ConsoleError,OSError) as exc:
+            if self.auto_current:return "ERROR request timed out"
             self.model.fail_exit("uncertain preparation request")
             raise RuntimeError("Uncertain preparation state; closing session") from exc
 
     def start_next_prepare(self):
         if self.prepare_current is not None or not self.prepare_queue:return
         track=self.prepare_queue[0]
-        n=next((i for i in range(512) if i not in self.running_cues),None)
+        n=next((i for i,p in self.running_cues.items() if p==track),None)
+        if n is None:n=next((i for i in range(512) if i not in self.running_cues),None)
         if n is None:
             self.prepare_queue.clear()
             raise ValueError("Prepared track capacity reached (512)")
@@ -168,9 +176,13 @@ class Workspace:
             self.prepare_queue.clear()
             raise ValueError("Path exceeds 4096 UTF-8 bytes")
         result=self.prepare_request(f"prepare-track {n} {raw.hex()}")
-        if result!=f"OK preparing {n}":
+        if self.auto_current and result=="ERROR request timed out":
+            # Never repeat a possibly accepted mutation. Query its outcome.
+            self.auto_timeouts=1
+        elif result!=f"OK preparing {n}":
             self.prepare_queue.clear()
-            if not result.startswith("ERROR ") or result=="ERROR request timed out":self.model.fail_exit("uncertain preparation reply")
+            if not self.auto_current and (not result.startswith("ERROR ") or result=="ERROR request timed out"):
+                self.model.fail_exit("uncertain preparation reply")
             raise ValueError("Preparation refused: "+display(result)[:100])
         self.prepare_queue.pop(0)
         self.prepare_current=(n,track)
@@ -182,6 +194,7 @@ class Workspace:
         paths=sorted(set(paths),key=str)
         if len(paths)+len(self.running_cues)>512:raise ValueError("Prepared track capacity reached (512)")
         self.prepare_queue=[Path(p) for p in paths]
+        for path in self.prepare_queue:self.auto_queue.pop(path,None)
         self.prepare_confirm=None
         e=self.binding_editor
         if self.tab==2 and e is not None and e.binding and e.pending and e.field is None and self.model.focus=="window":
@@ -191,16 +204,50 @@ class Workspace:
         except (ValueError,RuntimeError,OSError):
             self.prepare_confirm=None;self.prepare_queue.clear()
             raise
-        raise ValueError(f"Preparing {len(paths)} WAVs; "+("assignment follows when ready" if self.prepare_confirm else "press Enter (or Load) when ready"))
+        raise ValueError(f"Preparing {len(paths)} tracks · "+("assignment follows when ready" if self.prepare_confirm else "press Enter (or Load) when ready"))
 
     def poll_preparation(self,now):
+        if self.prepare_current is None and self.auto_queue and not self.prepare_queue:
+            path=next(iter(self.auto_queue))
+            del self.auto_queue[path]
+            self.prepare_queue=[path]
+            self.auto_current=True
+            self.auto_timeouts=0
+            try:
+                self.start_next_prepare()
+            except (ValueError,OSError) as exc:
+                self.auto_current=False
+                self.prepare_queue.clear()
+                self.model.add("Import skipped · "+display(exc)[:96])
+            return True
         if self.prepare_current is None or now<self.prepare_poll_at:return False
-        self.prepare_poll_at=now+.2
+        self.prepare_poll_at=now+(.08 if self.auto_current else .2)
         n,path=self.prepare_current
         result=self.prepare_request("prepare-poll")
-        if result==f"OK preparing {n}":return False
+        if self.auto_current and result=="ERROR request timed out":
+            self.auto_timeouts+=1
+            if self.auto_timeouts<4:
+                self.prepare_poll_at=now+.25
+                return False
+        if result==f"OK preparing {n}":
+            self.auto_timeouts=0
+            return False
         self.prepare_current=None
         e=self.binding_editor
+        if self.auto_current:
+            self.auto_current=False
+            if result==f"OK prepared {n}":
+                self.running_cues[n]=path
+                message=f"Ready · {display(path.name)}"
+            elif result.startswith(f"ERROR prepare {n}:"):
+                message=f"Skipped {display(path.name)} · {display(result)[:96]}"
+            else:
+                # No confirmed ID. Fail this import only. A different path
+                # cannot overwrite an occupied ID in the engine.
+                message="Unconfirmed import · "+display(path.name)
+            self.model.add(message)
+            if e is not None and not e.binding and e.field is None:e.message=message
+            return True
         if result==f"OK prepared {n}":
             self.running_cues[n]=path
             if self.prepare_queue:
@@ -209,7 +256,7 @@ class Workspace:
                     self.prepare_queue.clear();self.prepare_confirm=None
                     if e is not None:e.message=display(exc)[:120]
                     return True
-                if e is not None:e.message="Preparing next WAV; remaining "+str(len(self.prepare_queue)+1)
+                if e is not None:e.message="Preparing next track · remaining "+str(len(self.prepare_queue)+1)
             else:
                 confirmed,self.prepare_confirm=self.prepare_confirm,None
                 if (e is not None and confirmed is not None and self.tab==2 and self.model.focus=="window"
@@ -275,38 +322,126 @@ class Workspace:
                 self.model.fail_exit("free hotkey removal failed")
                 raise
 
+    def close_library(self):
+        if self.watch is not None:
+            self.watch.close()
+            self.watch=None
+        self.auto_queue.clear()
+
+    def attach_library(self,folder,watch=None):
+        self.close_library()
+        if not self.auto_import:return
+        try:self.watch=watch or audio.DirectoryWatch(folder)
+        except OSError as exc:
+            self.model.add("Library updates unavailable · "+display(exc)[:96])
+
+    def queue_unprepared(self,rejected=()):
+        if self.watch is None:return
+        known=set(self.running_cues.values())|set(rejected)
+        for path in self.files:
+            if path not in known:self.auto_queue[path]=None
+
+    def read_library_events(self):
+        # Called only by select() readiness. Never scan on a timer.
+        if self.watch is None:return
+        try:
+            changed=self.watch.read()
+            if changed is None:
+                # The kernel lost events. A single bounded snapshot also
+                # rechecks replacements whose names and sizes are unchanged.
+                changed=set(self.files)|set(scan_wavs(self.folder))
+                self.model.add("Library event overflow · reconciling once")
+        except (OSError,ValueError) as exc:
+            self.close_library()
+            self.model.add("Library updates stopped · "+display(exc)[:100])
+            return
+        if not changed:return
+        files=set(self.files)
+        e=self.binding_editor
+        if e is not None and e.folder!=self.watch.root:e=None
+        old=e.items() if e else []
+        cursor=old[e.cursor] if e and 0<=e.cursor<len(old) else None
+        for path in sorted(changed,key=lambda p:(p.name.casefold(),p.name)):
+            try:st=path.lstat()
+            except OSError:st=None
+            if st is None or not stat.S_ISREG(st.st_mode):
+                files.discard(path)
+                self.auto_queue.pop(path,None)
+                if e is not None:
+                    e.meta.pop(path,None)
+                    if path in e.selected:
+                        e.selected.discard(path)
+                        e.binding=False
+                        e.pending=[]
+                        self.sync_capture()
+                continue
+            if path not in files and len(files)>=MAX_ENTRIES:
+                self.model.add("Library full · choose a smaller directory")
+                continue
+            files.add(path)
+            if e is not None:e.meta[path]=(st.st_size,st.st_mtime_ns)
+            self.auto_queue[path]=None
+        self.files=tuple(sorted(files,key=lambda p:(p.name.casefold(),p.name)))
+        if e is not None:
+            e.files=list(self.files)
+            items=e.items()
+            e.cursor=items.index(cursor) if cursor in items else min(e.cursor,max(0,len(items)-1))
+            e.offset=min(e.offset,e.cursor)
+            if self.auto_queue and not e.binding and e.field is None:
+                e.message=f"Preparing audio · {len(self.auto_queue)} queued"
+
     def remember_folder(self,folder):
         # Only an explicit directory selection writes a private profile.
         save_folder(folder)
         self.folder=folder
+        self.attach_library(folder)
         self.files=scan_wavs(folder)
+        self.queue_unprepared()
         self.library_loaded=True
 
-    def restore_state(self,initial_folder=None):
+    def restore_state(self,initial_folder=None,*,auto_import=False,watch=None,rejected=()):
         """Called once after the managed PCM engine is ready, never in demo."""
         if not self.live or not self.model.managed:
             raise RuntimeError("State restore requires managed live PCM")
         editor=self.setup_editor(bind_editor.Editor())
         self.binding_editor=editor
         saved=read_folder()
-        folder=saved or initial_folder
+        folder=initial_folder or saved
+        self.auto_import=auto_import
         if folder:
+            self.attach_library(folder,watch)
             editor.open(folder)
             self.folder=str(editor.folder)
-            self.files=scan_wavs(self.folder)
+            self.files=tuple(sorted(editor.files,key=lambda p:(p.name.casefold(),p.name)))
             self.library_loaded=True
+            self.queue_unprepared(rejected)
+        if rejected:
+            self.model.add(f"Skipped {len(rejected)} unavailable tracks")
         # Reading the saved profile never writes or plays a track.
         try:
             bind_editor.PROFILE.lstat()
         except FileNotFoundError:
             pass
         else:
-            editor.action("load")
-            self.model.add("Saved bindings restored")
+            groups,stop,free=bind_editor.load()
+            ready=set(map(str,self.running_cues.values()))
+            available=[g for g in groups if all(p in ready for p in g["tracks"])]
+            if auto_import and len(available)!=len(groups):
+                # Retain the complete saved draft. Never redirect a missing
+                # path to another ID or partially play a multi-track group.
+                editor.free=free
+                self.activate_groups(available,stop)
+                editor.groups,editor.stop,editor.loaded=groups,stop,True
+                editor.active_groups=available
+                editor.message="Unavailable bindings · Load after restoring files"
+                self.model.add(editor.message)
+            else:
+                editor.action("load")
+                self.model.add("Saved bindings restored")
         # The initial --library-dir is also an explicit selection. Do not
         # overwrite a previously saved browser directory merely on restart.
         if not saved and initial_folder:
-            self.remember_folder(str(editor.folder))
+            save_folder(str(editor.folder))
         editor.on_folder=self.remember_folder
 
     def setup_editor(self,editor):
@@ -464,7 +599,7 @@ class Workspace:
                     self.files=files
                     if self.binding_editor is not None and self.binding_editor.on_folder is not None:
                         self.binding_editor.open(self.folder)
-                    m.add(f"Library: {len(files)} WAV files; nothing played")
+                    m.add(f"Library: {len(files)} audio files · no playback")
                 except (ValueError,OSError) as exc:
                     m.add("REFUSED LIBRARY: "+display(exc)[:72])
             return True
@@ -665,7 +800,7 @@ class Workspace:
             return ["Library / "+(self.folder or "no folder connected"),
                     "library /absolute/path | save folder | slots auto",
                     "slot 4 1 | save library",
-                    "WAV only; bounded top-level scan, no playback during scan.",
+                    "Local audio · "+("live updates" if self.watch is not None else "manual refresh")+" · top level only",
                     "NEXT SESSION: staged assignments do not change the live engine.",
                     *[f"RUN {n} -> {p.name}" for n,p in sorted(self.running_cues.items())],
                     *[f"SAVED {n} -> {p.name}" for n,p in sorted(self.saved_next.items())

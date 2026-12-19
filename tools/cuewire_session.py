@@ -27,6 +27,7 @@ import termios
 import time
 
 import cuewire_crash as crash
+import cuewire_audio as audio
 
 ROOT=Path(__file__).resolve().parents[1]
 SCOPE="cuewire-hotkeys.scope"
@@ -141,14 +142,19 @@ def parse_cues(items:list[str])->list[str]:
         p=Path(filename)
         if not p.is_absolute() or not p.is_file() or p.is_symlink():
             raise SessionError("Cue must be an existing, non-symlink absolute file")
+        if not audio.supported(p):
+            raise SessionError("Unsupported audio extension")
         try:
-            with p.open("rb") as source:
-                header=source.read(12)
-            if p.stat().st_size<=44 or header[:4] not in (b"RIFF",b"RF64") or header[8:12]!=b"WAVE":
-                raise SessionError("Cue must be a nonempty WAV container")
+            size=p.stat().st_size
+            if not size:raise SessionError("Empty cue")
+            if p.suffix.lower() in (".wav",".wave"):
+                with p.open("rb") as source:
+                    header=source.read(12)
+                if size<=44 or header[:4] not in (b"RIFF",b"RF64") or header[8:12]!=b"WAVE":
+                    raise SessionError("Cue must be a nonempty WAV container")
         except OSError as exc:
-            raise SessionError("Cannot read cue WAV header") from exc
-        # Extended RF64/WAVE_FORMAT_EXTENSIBLE are left to pw-play.
+            raise SessionError("Cannot read cue header") from exc
+        # Full format, stream and loudness validation belongs to Rust.
         # No user audio data are loaded or logged by this supervisor.
         parsed.append(f"{i}={p}")
     return parsed
@@ -163,10 +169,12 @@ def directory_cues(folder:str)->list[str]:
     with os.scandir(p) as entries:
         for i,e in enumerate(entries,1):
             if i>512:raise SessionError("Library directory exceeds 512 entries")
-            if e.name.lower().endswith(".wav") and e.is_file(follow_symlinks=False):
+            if audio.supported(e.name) and e.is_file(follow_symlinks=False):
                 files.append(Path(e.path))
     files.sort(key=lambda x:(x.name.casefold(),x.name))
-    return parse_cues([f"{i}={p}" for i,p in enumerate(files)]) if files else []
+    # Preserve IDs across a failed import. Normalized mode verifies each
+    # actual file independently before making it available for playback.
+    return [f"{i}={path}" for i,path in enumerate(files)]
 
 
 def restore_pcm_cues(cues:list[str])->list[str]:
@@ -182,9 +190,11 @@ def restore_pcm_cues(cues:list[str])->list[str]:
     for path in sorted({p for g in groups for p in g["tracks"]}-paths):
         slot=next((i for i in range(512) if i not in occupied),None)
         if slot is None:raise SessionError("Saved bindings exceed prepared track capacity (512)")
+        try:track=parse_cues([f"{slot}={path}"])
+        except SessionError:continue
         occupied.add(slot)
-        result.append(f"{slot}={path}")
-    return parse_cues(result) if result else []
+        result.extend(track)
+    return result
 
 
 def private_profile_cues()->list[str]:
@@ -270,7 +280,8 @@ def refuse_existing()->None:
 
 def wait_live(child:subprocess.Popen, mic:str,monitor:str,timeout:float=7.0,*,acoustic_child=None)->None:
     import cuewire_tui_live as live
-    end=time.monotonic()+timeout
+    started=time.monotonic()
+    end=started+timeout
     while time.monotonic()<end:
         if acoustic_child is not None and acoustic_child.poll() is not None:
             raise SessionError("F preprocessing exited during startup")
@@ -281,7 +292,7 @@ def wait_live(child:subprocess.Popen, mic:str,monitor:str,timeout:float=7.0,*,ac
             if state.mic!=mic or state.monitor!=monitor:
                 raise SessionError("Connected engine identity differs from requested devices")
             return
-        time.sleep(.12)
+        time.sleep(.025 if time.monotonic()-started<1 else .12)
     raise SessionError(f"CueWire engine did not become ready within {timeout:g} seconds")
 
 
@@ -320,8 +331,18 @@ def diagnostic_tail(fd:int,limit:int=8192)->str:
     return "".join(ch if ch.isprintable() or ch=="\n" else " " for ch in data).strip()
 
 
+def confirmed_cues(cues,response):
+    match=re.fullmatch(r"OK prepared-ids (-|[0-9]+(?:,[0-9]+)*)",response)
+    if not match:raise SessionError("Invalid prepared track list")
+    ids=[] if match[1]=="-" else match[1].split(",")
+    available=set(ids)
+    if len(available)!=len(ids) or not available.issubset({v.partition("=")[0] for v in cues}):
+        raise SessionError("Unexpected prepared track IDs")
+    return [v for v in cues if v.partition("=")[0] in available]
+
+
 def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
-               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False,acoustic_child=None,library_folder=None)->int:
+               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False,acoustic_child=None,library_folder=None,library_watch=None)->int:
     """Start supervisor and TUI IN THE SAME verified transient cgroup."""
     if not scope_active() or not scope_marked():
         raise SessionError("Refusing direct unscoped internal run")
@@ -379,6 +400,15 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
         misses=details.count("loudness cache MISS ")
         crash.event("engine-ready",elapsed_ms=elapsed,cache_hits=hits,cache_misses=misses)
         print(f"[cuewire] Engine ready: {elapsed/1000:.3f}s; loudness cache hits={hits}, misses={misses}",flush=True)
+        rejected=set()
+        if normalize:
+            import cuewire_console as protocol
+            ready=confirmed_cues(cues,protocol.request("prepared-ids",timeout_seconds=1.0))
+            rejected={Path(v.partition("=")[2]) for v in set(cues)-set(ready)}
+            if rejected:
+                crash.event("library-rejected",count=len(rejected))
+                print(f"[cuewire] Skipped {len(rejected)} unavailable tracks. See engine.log",flush=True)
+            cues=ready
         import cuewire_tui
         # We are in the single emergency-kill cgroup with all engine
         # child processes; TUI stays in THIS foreground process.
@@ -387,7 +417,8 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
                 return cuewire_tui.run_demo(no_motion=no_motion,mono=mono,
                                             live=True,managed=True,workspace=True,
                                             cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None),
-                                            restore_state=True,initial_folder=library_folder)
+                                            restore_state=True,initial_folder=library_folder,
+                                            auto_import=normalize,library_watch=library_watch,rejected=rejected)
             except RuntimeError as exc:
                 crash.failure("tui-runtime-failure",detail=str(exc)[:500],engine_exit=child.poll(),acoustic_exit=acoustic_child.poll() if acoustic_child is not None else None)
                 print(f"[cuewire] engine exit={child.poll()} acoustic exit={acoustic_child.poll() if acoustic_child is not None else 'disabled'}",file=sys.stderr,flush=True)
@@ -557,7 +588,7 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--mic",help="explicit MIC node.name; omitted = WirePlumber default")
     ap.add_argument("--monitor",help="explicit SINK node.name; omitted = WirePlumber default")
     ap.add_argument("--cue",action="append",default=[],metavar="N=/absolute/file.wav")
-    ap.add_argument("--library-dir",help="explicit session-only WAV preparation, up to 512 tracks")
+    ap.add_argument("--library-dir",help="local audio directory, up to 512 tracks")
     ap.add_argument("--latency-ms",type=int,default=25)
     ap.add_argument("--no-motion",action="store_true")
     ap.add_argument("--mono",action="store_true")
@@ -643,27 +674,38 @@ def main(argv:list[str]|None=None)->int:
             if a.pcm and folder is None and not a.cue:
                 from cuewire_workspace import read_folder
                 folder=read_folder() or None
-            cues=directory_cues(folder) if folder is not None else (parse_cues(a.cue) if a.cue else private_profile_cues())
-            if a.pcm:cues=restore_pcm_cues(cues)
-            crash.event("library-validation-finished",cue_count=len(cues))
-            if not cues:
-                raise SessionError("No cues configured; use --configure --cue N=/absolute/audio.wav")
-            mic,monitor=resolve_nodes(a.mic,a.monitor)
-            crash.event("devices-resolved")
-            if a.acoustic:
-                import cuewire_acoustic_session as acoustic
-                with acoustic.launch(mic,a.acoustic_python,a.acoustic_bridge) as worker:
-                    return run_inside(acoustic.SOURCE,monitor,cues,a.latency_ms,a.no_motion,a.mono,
-                                      workspace=True,pcm=True,normalize=a.normalize,acoustic_child=worker,library_folder=folder)
-            if a.pcm:
-                if a.normalize:
-                    return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,normalize=True,library_folder=folder)
-                return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,library_folder=folder)
-            if a.workspace:
+            # Attach before taking the snapshot. Events during startup
+            # analysis stay in the kernel queue for the foreground TUI.
+            watch=None
+            if a.normalize and folder:
+                try:watch=audio.DirectoryWatch(folder)
+                except OSError as exc:
+                    print(f"[cuewire] Library notifications unavailable: {exc}",file=sys.stderr)
+            try:
+                cues=directory_cues(folder) if folder is not None else (parse_cues(a.cue) if a.cue else private_profile_cues())
+                if folder is not None and not a.normalize and cues:cues=parse_cues(cues)
+                if a.pcm:cues=restore_pcm_cues(cues)
+                crash.event("library-validation-finished",cue_count=len(cues))
+                if not cues and not (a.normalize and folder is not None):
+                    raise SessionError("No cues configured; use --configure --cue N=/absolute/audio.wav")
+                mic,monitor=resolve_nodes(a.mic,a.monitor)
+                crash.event("devices-resolved")
+                if a.acoustic:
+                    import cuewire_acoustic_session as acoustic
+                    with acoustic.launch(mic,a.acoustic_python,a.acoustic_bridge) as worker:
+                        return run_inside(acoustic.SOURCE,monitor,cues,a.latency_ms,a.no_motion,a.mono,
+                                          workspace=True,pcm=True,normalize=a.normalize,acoustic_child=worker,library_folder=folder,library_watch=watch)
+                if a.pcm:
+                    if a.normalize:
+                        return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,normalize=True,library_folder=folder,library_watch=watch)
+                    return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,library_folder=folder)
+                if a.workspace:
+                    return run_inside(mic,monitor,cues,a.latency_ms,
+                                      a.no_motion,a.mono,workspace=True)
                 return run_inside(mic,monitor,cues,a.latency_ms,
-                                  a.no_motion,a.mono,workspace=True)
-            return run_inside(mic,monitor,cues,a.latency_ms,
-                              a.no_motion,a.mono)
+                                  a.no_motion,a.mono)
+            finally:
+                if watch is not None:watch.close()
         # --run: refuse takeover before creating any scoped process.
         # No lengthy wpctl/pw-dump or user profile work outside scope.
         refuse_existing()

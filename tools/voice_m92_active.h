@@ -13,7 +13,8 @@ static enum bridge_result active_render(struct bridge_ring *wet,struct bridge_ri
     if(raw->fault || wet->fault || !dst || !n || n>BRIDGE_CAP-M92_RAW_LEAD ||
        wet->in>raw->in || wet->out!=(raw->out<wet->in?raw->out:wet->in) || m->gain>M92_FADE)
         return BRIDGE_FAULT;
-    if(!raw->started && (raw->in<n+M92_RAW_LEAD || wet->in<n+BRIDGE_RESERVE)){
+    /* The microphone timeline can start while correction warms up. */
+    if(!raw->started && raw->in<n+M92_RAW_LEAD){
         if(wet->start_blocks>=M92_START_CALLS || wet->start_frames>M92_START_FRAMES ||
            n>M92_START_FRAMES-wet->start_frames){wet->fault=true;return BRIDGE_FAULT;}
         memset(dst,0,2*n);wet->start_frames+=n;wet->start_blocks++;return BRIDGE_START;

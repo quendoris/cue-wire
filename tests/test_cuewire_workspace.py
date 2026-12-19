@@ -256,7 +256,8 @@ class WorkspaceTests(unittest.TestCase):
                 with patch.object(work,"activate_groups") as activate:
                     work.restore_state(str(b))
                     activate.assert_called_once_with(groups,"KP_Decimal")
-                self.assertEqual(work.binding_editor.folder,a)
+                self.assertEqual(work.binding_editor.folder,b)
+                self.assertEqual(w.read_folder(),str(a))
                 self.assertEqual(work.binding_editor.active_groups,groups)
                 self.assertTrue(work.binding_editor.loaded)
                 work.binding_editor.open(str(b))

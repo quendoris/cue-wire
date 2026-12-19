@@ -230,8 +230,8 @@ impl Pcm {
     pub fn can_prepare(&self)->bool{self.normalization.is_some()}
     pub fn insert_prepared(&mut self,id:u16,track:loudness_live::Track)->Result<(),String>{
         let library=self.normalization.as_mut().ok_or("live import requires normalized PCM")?;
-        if usize::from(id)>=cuewire::MAX_TRACKS || library.contains_key(&id){
-            return Err("prepared track ID occupied or out of range".into());
+        if usize::from(id)>=cuewire::MAX_TRACKS{
+            return Err("prepared track ID out of range".into());
         }
         library.insert(id,track);Ok(())
     }

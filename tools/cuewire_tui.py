@@ -881,7 +881,8 @@ class TerminalSession:
 def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
              managed:bool=False,workspace:bool=False,
              cues:tuple[str,...]=(),workspace_tab:int=0,engine_alive=None,
-             restore_state:bool=False,initial_folder=None)->int:
+             restore_state:bool=False,initial_folder=None,auto_import=False,
+             library_watch=None,rejected=())->int:
     if managed and not live:
         raise ValueError("Managed UI requires real authenticated live backend")
     state=LiveModel(motion=not no_motion,mono=mono,
@@ -896,10 +897,19 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
         from cuewire_workspace import Workspace
         work=Workspace(state,cues)
         if restore_state:
-            try:work.restore_state(initial_folder)
+            try:work.restore_state(initial_folder,auto_import=auto_import,watch=library_watch,rejected=rejected)
             except (ValueError,OSError,RuntimeError) as exc:
+                work.close_library()
                 raise RuntimeError("Saved CueWire state could not be restored: "+str(exc)) from exc
         work.switch(workspace_tab)
+    if managed and restore_state:
+        import cuewire_crash as crash
+        start=os.environ.get("CUEWIRE_START_NS","")
+        if start.isdecimal() and len(start)<=20:
+            elapsed=(time.monotonic_ns()-int(start))//1_000_000
+            crash.event("workspace-ready",elapsed_ms=elapsed)
+            state.add(f"Ready in {elapsed} ms · launch verification to workspace")
+            print(f"[cuewire] Workspace ready in {elapsed} ms",flush=True)
     reader=KeyReader()
     last_key=time.monotonic()
     last_frame=0.0
@@ -954,8 +964,14 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                     last_frame=now
                     if capture_dir and not mono:
                         capture_frame=(canvas,work.tab if work is not None else None)
-                ready,_,_=select.select([sys.stdin.fileno()],[],[],.045)
-                if ready:
+                stdin=sys.stdin.fileno()
+                watch_fd=work.watch.fd if work is not None and work.watch is not None else None
+                inputs=[stdin] if watch_fd is None else [stdin,watch_fd]
+                ready,_,_=select.select(inputs,[],[],.045)
+                if watch_fd in ready:
+                    work.read_library_events()
+                    last_frame=0.0
+                if stdin in ready:
                     data=os.read(sys.stdin.fileno(),256)
                     if not data:
                         if managed:raise RuntimeError("Managed terminal EOF without explicit stop")
@@ -993,6 +1009,7 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
     finally:
         try:
             if work is not None:
+                work.close_library()
                 work.close_meters()
         finally:
             for sig,previous in prior.items():

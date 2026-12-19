@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in prepared-runtime experiment. Never prepare implicitly on run."""
+"""Verify and run CueWire from a prepared checkout. Use ./run --prepare to build."""
 from __future__ import annotations
 
 import argparse
@@ -54,7 +54,15 @@ def prepare(a):
     if WORK.parent.is_symlink():
         raise RuntimeError("Refusing symlink .audit")
     WORK.parent.mkdir(mode=0o700, exist_ok=True)
-    # No overwrite, reuse of partial installs, or automatic deletion.
+    # Preserve previous/partial installs on an explicit refresh.
+    if WORK.is_symlink():raise RuntimeError("Refusing symlink prepared runtime")
+    if WORK.exists():
+        secure_work()
+        if not a.refresh:
+            raise RuntimeError("Runtime already exists. Use ./run --prepare --refresh to keep and replace it")
+        old=WORK.with_name(WORK.name+"-old-"+str(time.time_ns()))
+        WORK.rename(old)
+        print("[cuewire/prepared] Previous runtime retained at "+str(old))
     WORK.mkdir(mode=0o700)
     secure_work()
     wheels = Path(a.wheelhouse).resolve() if a.wheelhouse else ROOT / "release" / "wheels"
@@ -89,13 +97,14 @@ def prepare(a):
 
 def run(a):
     # No compiler, pip, installer, implicit repair or network in this path.
-    started=time.monotonic()
+    started=time.monotonic_ns()
+    if not WORK.exists():raise RuntimeError("Run ./run --prepare once in the Git checkout")
     secure_work()
     if MANIFEST.is_symlink() or not MANIFEST.is_file():
-        raise RuntimeError("No completed prepared manifest; run explicit prepare")
+        raise RuntimeError("Incomplete runtime. Use ./run --prepare --refresh")
     data = json.loads(MANIFEST.read_text())
     if data.get("schema") != 1 or data.get("commit") != revision() or data.get("pins") != bootstrap.PINS:
-        raise RuntimeError("Prepared runtime is stale; explicit new preparation required")
+        raise RuntimeError("Prepared runtime is stale. Use ./run --prepare --refresh")
     python = Path(data["python"])
     for p, key in ((BIN, "engine_sha256"), (BRIDGE, "bridge_sha256"),
                    (python, "python_executable_sha256")):
@@ -105,6 +114,8 @@ def run(a):
             "--hotkeys", "--pcm", "--normalize", "--acoustic",
             "--acoustic-python", str(python), "--acoustic-bridge", str(BRIDGE),
             "--latency-ms", str(a.latency_ms)]
+    for cue in getattr(a,"cue",()):
+        args.extend(["--cue",cue])
     for name in ("library_dir", "mic", "monitor"):
         value = getattr(a, name)
         if value is not None:
@@ -113,9 +124,10 @@ def run(a):
         if getattr(a, flag):
             args.append("--" + flag.replace("_", "-"))
     os.environ.update(PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1",
+                      CUEWIRE_START_NS=str(started),
                       CUEWIRE_PREPARED_REVISION=data["commit"],
                       CUEWIRE_PREPARED_ENGINE_SHA256=data["engine_sha256"])
-    print(f"[cuewire/prepared] Verified prepared executables in {time.monotonic()-started:.3f}s; no build/install", flush=True)
+    print(f"[cuewire/prepared] Verified prepared executables in {(time.monotonic_ns()-started)/1e9:.3f}s", flush=True)
     os.execv(sys.executable, args)
 
 
@@ -123,12 +135,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
     p = modes.add_parser("prepare")
+    p.add_argument("--refresh",action="store_true",help="retain the previous runtime in .audit and rebuild")
     p.add_argument("--wheelhouse")
     choice = p.add_mutually_exclusive_group()
     choice.add_argument("--acoustic-python")
     choice.add_argument("--force-private-python", action="store_true")
     p = modes.add_parser("run")
-    p.add_argument("--library-dir")
+    source=p.add_mutually_exclusive_group()
+    source.add_argument("--library-dir")
+    source.add_argument("--cue",action="append",default=[])
     p.add_argument("--mic")
     p.add_argument("--monitor")
     p.add_argument("--latency-ms", type=int, default=25)

@@ -18,13 +18,16 @@ The project began with a nuisance: playing music in voice chat without disruptin
 
 M9.6e has been tested on Arch Linux x86-64 with Hyprland (dynamic Lua bindings), PipeWire, WirePlumber and a user systemd manager. This is a source distribution; a standalone binary distribution is not available.
 
-Install the [host prerequisites](docs/offline-launch.md), open a terminal in the CueWire checkout and point the launcher at a folder of WAV files:
+Install the [host prerequisites](docs/offline-launch.md). Prepare a clean Git checkout once and select a local audio directory. The directory can be empty.
 
 ```bash
+./run --prepare
 ./run --library-dir "$HOME/Music"
 ```
 
-Missing the pinned NumPy or SciPy versions? Run `python3 tools/prepare_release_wheels.py` once to obtain the verified local wheel pack. This download requires internet access; normal launch does not. The [illustrated user guide](docs/user-guide.md) covers everything from obtaining the source to testing the microphone in a game.
+Use `./run` on subsequent launches and `./run --prepare --refresh` after updating the source. If necessary, obtain the local NumPy and SciPy pack ahead of time with `python3 tools/prepare_release_wheels.py`. Source archives without Git metadata can use `./run --bootstrap --library-dir "$HOME/Music"` for a temporary build.
+
+Copy or move audio into the open directory. CueWire lists the new track and measures its loudness. Assign keys manually. See the [illustrated guide](docs/user-guide.md) and [M9.8 notes](docs/research/M9.8-runtime.md).
 
 ## The workspace
 

@@ -8,14 +8,14 @@ CueWire lets you speak into your microphone while sending music, memes or other 
 
 This version has been exercised on Arch Linux x86-64 with Hyprland, PipeWire, WirePlumber and a user systemd manager. Hyprland must support temporary Lua bindings. Windows, macOS and other desktop environments have not been verified. Before starting, make sure your microphone and playback device work.
 
-The launcher builds from source. You will need Python, Bash, Cargo/rustc, a C compiler, pkg-config, FFmpeg, PipeWire (including CLI tools and libpipewire headers), WirePlumber and coreutils. The local wheel pack targets CPython 3.14 x86-64 with glibc; pip is required for preparing and installing wheels. See [offline-launch.md](offline-launch.md) for the exact requirements and pins. Lean, neural models and Pillow are not required for ordinary playback. Install any missing system packages yourself; CueWire does not invoke the system package manager.
+Building and running from a checkout requires Git, Python, Bash, Cargo/rustc, a C compiler, pkg-config, FFmpeg, PipeWire (including CLI tools and libpipewire headers), WirePlumber and coreutils. The local wheel pack targets CPython 3.14 x86-64 with glibc; pip is required for preparing and installing wheels. See [offline-launch.md](offline-launch.md) for the exact requirements and pins. Lean, neural models and Pillow are not required for ordinary playback. Install any missing system packages yourself; CueWire does not invoke the system package manager.
 
 ## 2. Get CueWire
 
 Open a terminal. If Git is installed and you have access to the repository, run these commands in order:
 
 ```bash
-git clone https://github.com/quendoris/cue-wire.git
+git clone --branch feature/release-hardening https://github.com/quendoris/cue-wire.git
 cd cue-wire
 ```
 
@@ -37,30 +37,29 @@ This command downloads files from PyPI and checks their hashes without installin
 
 ## 3. Prepare sounds
 
-You can use your own WAV files. If you would rather try the supplied demo signals first, create a separate folder:
+You can use your own audio files. If you would rather try the supplied demo signals first, create a separate folder:
 
 ```bash
 mkdir "$HOME/CueWire-sounds"
 python3 tools/cuewire_demo_tracks.py "$HOME/CueWire-sounds"
 ```
 
-If the folder already exists, choose another empty folder or use an existing WAV library. The generator does not overwrite files. It produces Pulse, Harmonics and Sweep, with original files in different formats retained in `sources/`.
+If the folder already exists, choose another empty folder or use an existing audio library. The generator does not overwrite files. It produces Pulse, Harmonics and Sweep, with original files in different formats retained in `sources/`.
 
-CueWire currently scans WAV files in the selected folder, not recursively. Convert FLAC, MP3 or OGG before importing. For example, if Music contains `example.flac`:
+Use WAV, MP3, FLAC, M4A, AAC, Ogg, Opus, WMA or other [listed extensions](../src/audio_extensions.txt) with a compatible local FFmpeg decoder. Loudness analysis requires at least 400 ms of measurable signal. An empty folder works too.
 
-```bash
-ffmpeg -n -i "$HOME/Music/example.flac" -ar 48000 -ac 2 -c:a pcm_s16le "$HOME/Music/example.wav"
-```
-
-Replace the example filename with your actual file. `-n` prevents overwriting an existing output. The generator is unnecessary for an existing WAV library.
+Copy a file into the selected folder while CueWire runs. Closing the writer or moving the file into place updates Bindings. Wait for Ready and assign a key. Import never starts playback. Subdirectories, hidden files, symlinks and playlists are ignored. Opening a directory is limited to 512 entries.
 
 ## 4. First launch
 
 ```bash
+./run --prepare
 ./run --library-dir "$HOME/CueWire-sounds"
 ```
 
-Replace the path with your own sounds folder if needed. The equivalent `bash run` form accepts the same arguments. The launcher checks dependencies, compiles the native components and prepares tracks. It takes care of Cargo, the C bridge and any required virtual environment. Leave the terminal open while using CueWire.
+Replace the path with your own and keep the terminal open. Prepare a clean Git checkout once per revision. Later `./run` launches verify existing artifacts. Use `./run --prepare --refresh` after updating the source. For an archive without Git, `./run --bootstrap --library-dir "$HOME/CueWire-sounds"` creates a temporary build on each launch.
+
+The microphone can briefly carry uncorrected voice during warm-up or processing delays. Workspace ready includes artifact checks and UI preparation. Acoustic processing can finish warming up later.
 
 ![Overview — initial workspace](assets/screenshots/01-overview.png)
 
@@ -150,7 +149,7 @@ Expect `INACTIVE`. If cleanup is unverified, do not manually remove a potentiall
 | --- | --- |
 | Missing host prerequisites | Missing programs in the message and [requirements](offline-launch.md) |
 | Pinned numpy/scipy missing | Prepare wheels or specify a compatible interpreter with `--acoustic-python /absolute/path/to/python` |
-| No cues configured | Select an existing WAV folder using `--library-dir` |
+| No cues configured | Select an existing audio folder using `--library-dir` |
 | Gesture cannot be assigned | Physical NumPad, unused gesture, no prefix or desktop conflict |
 | Voice but no music | Active cue, Music send and Master send |
 | No sound in the game | Virtual source in Devices, game input, microphone test and meters on |

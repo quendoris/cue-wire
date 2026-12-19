@@ -1,31 +1,34 @@
-# Offline source launch — pre-release candidate
+# Offline foreground launch on Arch and Hyprland
 
-From an Arch Linux / compatible Hyprland session, with an existing WAV library:
+Install the host dependencies before preparation. These are Git, Python,
+Bash, Hyprland with dynamic Lua bindings, a systemd user manager, PipeWire,
+WirePlumber, FFmpeg with the fd input protocol, coreutils, Cargo/rustc,
+a C compiler and pkg-config with libpipewire-0.3 development metadata.
+The launcher never installs system packages or changes device defaults.
 
-    ./run --library-dir /absolute/path/to/wavs
+Use a clean checkout. Prepare the pinned wheels first if needed.
 
-Or explicitly reuse a tested interpreter:
+    ./run --prepare
+    ./run --library-dir "$HOME/Music"
 
-    ./run --library-dir /data/mus --acoustic-python "$HOME/.venvs/cuewire-voice-lab/bin/python"
+For a compatible existing Python use
+`./run --prepare --acoustic-python "$HOME/.venvs/cuewire-voice-lab/bin/python"`.
+Subsequent launches use `./run`. Preparation builds the locked offline Rust
+engine and C bridge and records executable SHA-256 values in
+`.audit/prepared-runtime/manifest.json`. This explicit build is separate
+from the audio session. Use Ctrl+C to cancel preparation.
 
-This is a source launch, not yet a self-contained binary distribution.
-Host tools: Python, Bash, Hyprland with working Lua dynamic bindings,
-systemd user manager, PipeWire + WirePlumber, FFmpeg, coreutils, Cargo/rustc,
-C compiler and pkg-config with libpipewire-0.3 development metadata.
-Host ABI, audio server and compositor cannot be supplied as Python wheels.
-An initial library or saved valid profile is required by the current UI.
+A normal launch verifies the Git revision, tracked files, manifest and
+executable hashes before entering the managed foreground session. It never
+builds or invokes pip. After a source update or incomplete build, use
+`./run --prepare --refresh` with your preferred Python options. The previous
+private runtime directory is retained under `.audit/prepared-runtime-old-*`.
+The engine in `target/release` is rebuilt in place.
 
-The launcher explicitly enables F, normalization and the existing workspace.
-It creates a private .audit/launch/session-* directory and passes it to the
-existing guardian. After scope ownership is verified and hotkeys installed,
-it checks host prerequisites, selects compatible Python, builds Rust with
-locked offline Cargo and the actual C bridge with reserve zero and warnings
-as errors. All build/installer subprocesses run inside the existing scope.
-No system defaults, package manager, autostart, external user venv creation,
-or hidden downloads. After verified inactive scope, the foreground owner
-removes its own directory. If inactivity is not verified, it retains the
-directory and emits a warning. SIGKILL of the guardian itself is not a
-guarantee of disk cleanup. The old explicit session invocation is unchanged.
+An unpacked source archive without Git metadata can use
+`./run --bootstrap --library-dir "$HOME/Music"`. This explicit mode repeats
+the build inside the managed scope and removes its temporary directory
+after verified shutdown. It remains available for isolated install tests.
 
 ## Local wheel fallback
 
@@ -43,23 +46,20 @@ Manifest itself must be authenticated with release contents; a self-supplied
 digest is not proof of upstream provenance. Only direct local wheel URLs
 with exact hashes are passed to pip, --no-index --no-deps --require-hashes,
 no source builds or cache. Host pip with --python support is needed only
-for this path; a private venv without pip is created under the session.
+for this path; a private venv without pip is created under the chosen runtime directory.
 The committed initial wheel lock is specific to CPython 3.14, Linux x86_64, glibc. It records the exact SHA-256 values from the upstream PyPI file pages. No wheels are committed. Explicitly prepare them with:
 
     python3 tools/prepare_release_wheels.py
 
 This is the only online preparation command; it downloads but does not install packages. It extracts metadata and notices for review. The normal launch never calls it. Test the isolated path even if host packages exist:
 
-    ./run --library-dir /data/mus --force-private-python
+    ./run --prepare --force-private-python
+    ./run --library-dir /data/mus
 
 Review the wheel notices and signed release manifest before redistribution. Other platforms and binary packaging remain open. Do not treat this as a clean-install pass yet.
 
 ## Verification
 
-Run Python operator tests, then both normal and fallback launches on the
-target machine, including a fresh checkout and interruption during build
-and installation. Verify actual systemd scope disappearance, hotkey release,
-socket/node cleanup, and removal of the session directory. The accepted
-audio math and 110 Lean sources are unchanged. Both launch paths have now been exercised on the operator workstation.
-See [source launch evidence](research/source-launch-evidence.md).
-Fresh independent checkout, cancellation matrix and artifact review remain open.
+Follow the [M9.8 regression and workstation checks](research/M9.8-runtime.md).
+Historical [source launch evidence](research/source-launch-evidence.md)
+covers the earlier temporary build path.

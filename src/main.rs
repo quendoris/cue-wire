@@ -341,7 +341,9 @@ impl Drop for Supervisor {
 
 impl Supervisor {
     fn new(config: Config, pcm:bool, library:Option<loudness_live::Library>) -> Result<Self, String> {
-        verify_files(&config)?;
+        // Normalized tracks were checked on the actual open descriptor. A
+        // directory change between analysis and startup is handled at play.
+        if library.is_none(){verify_files(&config)?;}
         for cmd in ["pw-loopback", "pw-play", "pw-dump"] {
             if !check_tool(cmd) {
                 return Err(format!("missing required PipeWire tool: {cmd}"));
@@ -391,7 +393,7 @@ impl Supervisor {
                     return Ok(());
                 }
             }
-            thread::sleep(Duration::from_millis(60));
+            thread::sleep(Duration::from_millis(if start.elapsed()<Duration::from_millis(300){20}else{60}));
         }
         Err("virtual source/sink not visible in pw-dump within 4s".into())
     }
@@ -438,8 +440,10 @@ impl Supervisor {
             return Err("live import requires normalized PCM".into());
         }
         if self.preparing.is_some(){return Err("another track is being prepared".into());}
-        if usize::from(id)>=cuewire::MAX_TRACKS || self.config.cues.contains_key(&id) ||
-            self.config.cues.values().any(|p|p==&path){
+        // A replacement may refresh the same path in its original slot only.
+        if usize::from(id)>=cuewire::MAX_TRACKS ||
+            self.config.cues.get(&id).is_some_and(|p|p!=&path) ||
+            self.config.cues.iter().any(|(i,p)|*i!=id && p==&path){
             return Err("prepared track ID or path already used, or capacity exceeded".into());
         }
         let source=path.clone();
@@ -457,7 +461,14 @@ impl Supervisor {
         let PrepareJob{id,path,worker}=self.preparing.take().unwrap();
         let result=worker.join().map_err(|_|"track analysis panicked".to_string())
             .and_then(|r|r).and_then(|track|{
-                if self.config.cues.contains_key(&id){return Err("track ID became occupied".into());}
+                if self.config.cues.get(&id).is_some_and(|old|old!=&path){
+                    return Err("track ID became occupied".into());
+                }
+                let current=cuewire::mixer::wav_stream::open_regular(&path)
+                    .map_err(|_|"track disappeared during import")?;
+                if cuewire::mixer::wav_stream::FileStamp::of(&current).map_err(|_|"stat failed")?!=track.stamp{
+                    return Err("track replaced during import".into());
+                }
                 self.pcm.as_mut().ok_or("PCM stopped")?.insert_prepared(id,track)?;
                 self.config.cues.insert(id,path);Ok(())
             });
@@ -523,6 +534,10 @@ impl Supervisor {
         match ctl{
             Control::PrepareTrack(id,path)=>(self.begin_prepare(id,path).unwrap_or_else(|e|format!("ERROR {e}")),false),
             Control::PreparePoll=>(self.prepare_status(),false),
+            Control::PreparedIds=>{
+                let ids=self.config.cues.keys().map(|n|n.to_string()).collect::<Vec<_>>().join(",");
+                (format!("OK prepared-ids {}",if ids.is_empty(){"-"}else{&ids}),false)
+            },
             Control::GroupMap(map)=>{
                 if self.pcm.is_none() || map.iter().flat_map(|(_,ids)|ids).any(|id|!self.config.cues.contains_key(id)){
                     return ("ERROR groups require prepared PCM slots".into(),false);
@@ -656,7 +671,7 @@ fn start_terminal(tx:mpsc::Sender<Event>){
     });
 }
 
-fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
+fn run(mut config:Config,pcm:bool,normalize:bool)->Result<(),String>{
     if pcm && !fs::read_to_string("/proc/self/cgroup").map_err(|e|e.to_string())?.lines().any(|l|l.ends_with("/cuewire-hotkeys.scope")) {
         return Err("experimental PCM requires managed CueWire scope".into());
     }
@@ -665,7 +680,11 @@ fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
     if path.exists() {
         return Err(format!("socket {} already exists; a CueWire instance or stale socket may be present. Never delete an active socket automatically.",path.display()));
     }
-    let library=if normalize {Some(loudness_live::prepare(&config)?)} else {None};
+    let library=if normalize {
+        let tracks=loudness_live::prepare(&config)?;
+        config.cues.retain(|id,_|tracks.contains_key(id));
+        Some(tracks)
+    } else {None};
     if INTERRUPTED.load(Ordering::SeqCst){return Err("interrupted before audio startup".into());}
     let listener=UnixListener::bind(&path).map_err(|e|format!("control socket bind failed: {e}"))?;
     let _socket=SocketGuard(path.clone());
@@ -696,7 +715,7 @@ fn run(config:Config,pcm:bool,normalize:bool)->Result<(),String>{
             reported_cue=manager.active_cue();
         }
         for message in [rx.try_recv().ok(),in_rx.try_recv().ok()].into_iter().flatten(){
-            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Scope|Control::Normalization(_)|Control::Capture(_)|Control::CapturePoll|Control::PreparePoll|Control::PrepareTrack(..)|Control::Hotkey(..));
+            let quiet=matches!(message.command,Control::Status|Control::Gains|Control::Scope|Control::Normalization(_)|Control::Capture(_)|Control::CapturePoll|Control::PreparePoll|Control::PreparedIds|Control::PrepareTrack(..)|Control::Hotkey(..));
             // Semantic control only: never record raw keys or chord strings.
             match &message.command {
                 Control::Play(n)|Control::Toggle(n)|Control::Tap(n)|Control::Hotkey(n,..)=>
@@ -737,6 +756,7 @@ fn ctl(action:Control)->Result<(),String>{
         Control::Capture(active)=>format!("capture {}",if active{"on"}else{"off"}),
         Control::CapturePoll=>"capture-poll".into(),
         Control::PreparePoll=>"prepare-poll".into(),
+        Control::PreparedIds=>"prepared-ids".into(),
         Control::PrepareTrack(id,path)=>format!("prepare-track {id} {}",path.to_str().ok_or("path must be UTF-8")?.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>()),
         Control::GroupMap(map)=>format!("group-map {}",if map.is_empty(){"-".into()}else{map.iter().map(|(s,ids)|format!("{}={}",s.join(","),ids.iter().map(|id|id.to_string()).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join("|")}),
         Control::Stop=>"stop".into(),

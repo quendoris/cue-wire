@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
-# Explicit offline foreground source launcher for Arch/Hyprland.
+# Manual Arch/Hyprland launch. Builds and wheel installs require an explicit mode.
 set -euo pipefail
 cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")"
 export PYTHONDONTWRITEBYTECODE=1
-# Default wheelhouse is an optional separately prepared release input.
-# No download or implicit installation into the host.
-args=()
-if [[ -d "$PWD/release/wheels" ]]; then args+=(--wheelhouse "$PWD/release/wheels"); fi
-exec python3 tools/cuewire_session.py --run --workspace --hotkeys --pcm --normalize --acoustic --bootstrap "${args[@]}" "$@"
+case "${1:-}" in
+    --prepare)
+        shift
+        exec python3 tools/cuewire_prepared.py prepare "$@"
+        ;;
+    --bootstrap)
+        # One-session source build, including for archives without Git metadata.
+        shift
+        args=()
+        if [[ -d "$PWD/release/wheels" ]]; then args+=(--wheelhouse "$PWD/release/wheels"); fi
+        exec python3 tools/cuewire_session.py --run --workspace --hotkeys --pcm --normalize --acoustic --bootstrap "${args[@]}" "$@"
+        ;;
+    -h|--help)
+        printf '%s\n' './run --prepare [--refresh] [--wheelhouse DIR | --acoustic-python FILE]' \
+            './run --bootstrap [session options]  (explicit temporary build)'
+        ;;
+esac
+exec python3 tools/cuewire_prepared.py run "$@"

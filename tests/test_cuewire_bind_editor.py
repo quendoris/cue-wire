@@ -24,7 +24,7 @@ class EditorTests(unittest.TestCase):
     def test_select_group_conflicts_and_explicit_save(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);folder=root/"music";folder.mkdir()
-            for n in ("a.wav","b.wav","ignore.mp3"):(folder/n).touch()
+            for n in ("a.wav","b.wav","ignore.txt"):(folder/n).touch()
             (folder/"link.wav").symlink_to(folder/"a.wav")
             audit=root/"audit";audit.mkdir(mode=0o700)
             with patch.object(k,"DIRECTORY",audit),patch.object(e,"PROFILE",audit/"draft.json"):

@@ -39,7 +39,7 @@ class LibraryGestureTests(unittest.TestCase):
     def test_folder_roundtrip_and_free_slots(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);music=root/"my music";music.mkdir()
-            for name in ("B.wav","a.WAV","ignore.mp3"):
+            for name in ("B.wav","a.WAV","ignore.txt"):
                 (music/name).touch()
             (music/"link.wav").symlink_to(music/"B.wav")
             folder=root/"private";folder.mkdir(mode=0o700)

@@ -26,9 +26,12 @@ def main():
     assert 'hl.bind("KP_9"' in lua
     assert 'hl.bind("KP_Decimal"' in lua
     assert 'hl.bind("SUPER + C"' in lua
-    assert "dont_inhibit = true" in lua
-    assert lua.count("ignore_mods = true")==12
-    assert "ctl stop" in lua and "ctl play 0" in lua
+    binds=[line for line in lua.splitlines() if line.startswith("hl.bind(")]
+    assert len(binds)==12 and all("dont_inhibit = true" in line for line in binds)
+    for line in binds:
+        assert ("ignore_mods = true" in line)==line.startswith('hl.bind("KP_')
+    assert "ctl stop" in lua
+    assert all(f"ctl toggle {n}" in lua for n in range(10))
     assert "cuewire_scope.sh emergency" in lua
     assert all(x not in lua.lower() for x in ("sudo ", "systemctl enable",
                                                "killall ", "forcekillactive "))
@@ -36,8 +39,8 @@ def main():
     assert r.returncode==0,r.stderr
     text=r.stdout
     assert text.count("bindi = , KP_")==11
-    assert "bindip = SUPER, C, exec" in text
-    assert "ctl play 0" in text and "ctl play 9" in text
+    assert "bindp = SUPER, C, exec" in text and "bindip = SUPER" not in text
+    assert all(f"ctl toggle {n}" in text for n in range(10))
     assert not (ROOT/"tools"/"cuewire-hotkeys-generated.conf").exists()
 
     with tempfile.TemporaryDirectory(prefix="cuewire-hotkeys-test-") as td:

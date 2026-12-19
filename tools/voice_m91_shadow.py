@@ -6,20 +6,18 @@ import os
 from pathlib import Path
 import selectors
 import signal
-import struct
 import subprocess
 import time
 import numpy as np
 
-HEADER=struct.Struct('<4sIQ')
-READ_SIZE=4096
-MAX_FRAMES=512
+from voice_m98_wire import HEADER, READ_SIZE, MAX_FRAMES, PIPE_CAP
+
 RAW_CAP=8192
-PIPE_CAP=8192
 
 
 class PacketDecoder:
-    def __init__(self):
+    def __init__(self, *, acoustic=False):
+        self.acoustic=acoustic
         self.pending=bytearray()
         self.cursor=0
         self.blocks=0
@@ -33,6 +31,11 @@ class PacketDecoder:
         out=[]
         while len(self.pending)>=HEADER.size:
             magic,n,a=HEADER.unpack_from(self.pending)
+            if self.acoustic and magic==b'CWR1' and n==0 and a>self.cursor:
+                del self.pending[:HEADER.size]
+                self.cursor=a
+                out.append((a,None))
+                continue
             if magic!=b'CWP1' or not 1<=n<=MAX_FRAMES or a!=self.cursor:
                 raise RuntimeError('invalid PCM packet header or coordinate')
             end=HEADER.size+2*n
@@ -72,13 +75,16 @@ class DryShadow:
             if self.first_output_input_samples is None:
                 self.first_output_input_samples=self.received
 
+    def _dsp_input(self,x):
+        if np.any(np.abs(x.astype(np.int32))>=32113):
+            raise RuntimeError('input outside DSP amplitude contract')
+        return x
+
     def push(self,a,pcm):
         if (a!=self.received or not isinstance(pcm,bytes) or
                 not 2<=len(pcm)<=2*MAX_FRAMES or len(pcm)%2):
             raise RuntimeError('invalid shadow input')
-        x=np.frombuffer(pcm,dtype='<i2')
-        if np.any(np.abs(x.astype(np.int32))>=32113):
-            raise RuntimeError('input outside DSP amplitude contract')
+        x=self._dsp_input(np.frombuffer(pcm,dtype='<i2'))
         if len(self.raw)+len(pcm)>2*RAW_CAP:
             raise RuntimeError('shadow raw capacity exceeded')
         self.raw.extend(pcm);self.received+=len(x)

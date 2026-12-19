@@ -39,7 +39,7 @@ pub struct Config {
 pub enum Action { Help, Doctor, Run(Config), RunPcm(Config), RunPcmNormalized(Config), Control(Control) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub enum Control { Play(u16), Toggle(u16), Tap(u16), Hotkey(u16,bool,String), Capture(bool), CapturePoll, PrepareTrack(u16,PathBuf), PreparePoll, GroupMap(Vec<(Vec<String>,Vec<u16>)>), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u16>) }
+pub enum Control { Play(u16), Toggle(u16), Tap(u16), Hotkey(u16,bool,String), Capture(bool), CapturePoll, PrepareTrack(u16,PathBuf), PreparePoll, PreparedIds, GroupMap(Vec<(Vec<String>,Vec<u16>)>), Stop, Status, Quit, Help, Gains, Scope, Gain(String,u16), Normalization(Option<u16>) }
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct CommandSpec { pub program: &'static str, pub args:Vec<String> }
@@ -85,6 +85,12 @@ pub fn parse_group_map(raw:&str)->Result<Vec<(Vec<String>,Vec<u16>)>,String>{
     Ok(out)
 }
 
+pub fn supported_audio_path(path:&Path)->bool{
+    path.extension().and_then(|x|x.to_str()).is_some_and(|s|
+        include_str!("audio_extensions.txt").split_ascii_whitespace()
+            .any(|ext|ext.eq_ignore_ascii_case(s)))
+}
+
 pub fn decode_prepare_path(hex:&str)->Result<PathBuf,String>{
     if hex.is_empty() || hex.len()>8192 || hex.len()%2!=0 || !hex.bytes().all(|b|b.is_ascii_hexdigit()){
         return Err("invalid prepared path encoding".into());
@@ -93,8 +99,8 @@ pub fn decode_prepare_path(hex:&str)->Result<PathBuf,String>{
         .collect::<Result<Vec<_>,_>>().map_err(|_|"invalid path hex")?;
     let path=PathBuf::from(String::from_utf8(bytes).map_err(|_|"path must be UTF-8")?);
     if !path.is_absolute() || path.to_str().is_some_and(|s|s.contains('\0')) ||
-        !path.extension().and_then(|x|x.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("wav")){
-        return Err("prepare requires an absolute WAV path".into());
+        !supported_audio_path(&path){
+        return Err("prepare requires an absolute supported audio path".into());
     }
     Ok(path)
 }
@@ -116,6 +122,7 @@ pub fn parse_control(parts:&[String])->Result<Control,String> {
             Ok(Control::Gain(n.clone(),value))
         },
         [s,v] if s=="group-map"=>Ok(Control::GroupMap(parse_group_map(v)?)),
+        [s] if s=="prepared-ids"=>Ok(Control::PreparedIds),
         [s] if s=="prepare-poll"=>Ok(Control::PreparePoll),
         [s,id,hex] if s=="prepare-track"=>{
             let n=id.parse::<u16>().map_err(|_|"invalid prepare track ID")?;
@@ -191,7 +198,7 @@ pub fn parse(args:&[String])->Result<Action,String>{
             if !valid_node(&mic)||!valid_node(&monitor){
                 return Err("device node names allow ASCII alphanumerics, dot, dash and underscore only".into());
             }
-            if cues.is_empty(){return Err("run needs at least one --cue N=FILE".into());}
+            if cues.is_empty() && cmd!="run-pcm-normalized"{return Err("run needs at least one --cue N=FILE".into());}
             let config=Config{mic,monitor,cues,latency_ms};
             Ok(match cmd.as_str(){
                 "run-pcm"=>Action::RunPcm(config),
@@ -274,7 +281,8 @@ mod tests{
         assert_eq!(decode_prepare_path(&hex).unwrap(),PathBuf::from(path));
         assert_eq!(parse_control(&["prepare-track".into(),"511".into(),hex.clone()]).unwrap(),Control::PrepareTrack(511,PathBuf::from(path)));
         assert!(parse_control(&["prepare-track".into(),"512".into(),hex]).is_err());
-        for bad in ["","ff","2f00","612e776176","2f782e6d7033","abc","../../x.wav"]{
+        assert_eq!(decode_prepare_path("2f782e6d7033").unwrap(),PathBuf::from("/x.mp3"));
+        for bad in ["","ff","2f00","612e776176","2f782e747874","abc","../../x.wav"]{
             assert!(decode_prepare_path(bad).is_err(),"{bad}");
         }
     }
@@ -294,6 +302,19 @@ mod tests{
         assert_eq!(c.latency_ms,20);
         assert_eq!(c.cues.len(),3);
         assert!(c.cues.contains_key(&0));
+    }
+    #[test] fn normalized_empty_start_and_supported_formats(){
+        assert!(matches!(parse(&a(&["run-pcm-normalized","--mic","a","--monitor","b"])),
+            Ok(Action::RunPcmNormalized(c)) if c.cues.is_empty()));
+        assert!(parse(&a(&["run-pcm","--mic","a","--monitor","b"])).is_err());
+        assert_eq!(parse_control(&a(&["prepared-ids"])).unwrap(),Control::PreparedIds);
+        for ext in include_str!("audio_extensions.txt").split_ascii_whitespace(){
+            let name=format!("/tmp/test.{}",ext.to_ascii_uppercase());
+            assert!(supported_audio_path(Path::new(&name)));
+        }
+        for ext in ["m3u8","pls","ffconcat","part","wav.bak"]{
+            assert!(!supported_audio_path(Path::new(&format!("/tmp/test.{ext}"))));
+        }
     }
     #[test] fn requires_cues_and_rejects_unknown_args(){
         assert!(parse(&a(&["run","--mic","a","--monitor","b"])).is_err());

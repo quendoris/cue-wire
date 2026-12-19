@@ -93,7 +93,7 @@ def launch(mic,python,bridge):
             if child.poll() is not None:raise RuntimeError("F exited during startup")
             pids=native_children(child.pid,bridge)
             if pids and own_nodes(graph(),mic,pids):break
-            time.sleep(.1)
+            time.sleep(.04 if pids else .02)
         else:raise RuntimeError("F graph did not acquire exact physical input")
         elapsed=round((time.monotonic()-started)*1000)
         crash.event("acoustic-ready",native_pids=sorted(pids),elapsed_ms=elapsed)
@@ -102,8 +102,12 @@ def launch(mic,python,bridge):
     finally:
         try:
             if child is not None:
-                if child.poll() is not None:
-                    crash.failure("acoustic-premature-exit",returncode=child.poll())
+                # A normal engine shutdown removes the consumer before
+                # we reap this worker. An unrequested exit is still a fault.
+                status=child.poll()
+                requested=crash.ACTIVE is not None and (crash.ACTIVE/"stop.json").is_file()
+                if status is not None and not (requested and status==0):
+                    crash.failure("acoustic-premature-exit",returncode=status)
                 if child.poll() is None:
                     child.terminate()
                     try:child.wait(timeout=3)

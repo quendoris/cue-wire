@@ -115,6 +115,8 @@ class Workspace:
         self.watch=None
         self.auto_import=False
         self.auto_queue={}
+        self.deferred={}
+        self.restoring=None
         self.auto_current=False
         self.auto_timeouts=0
         self.capture_poll_at=0.0
@@ -167,7 +169,10 @@ class Workspace:
         if self.prepare_current is not None or not self.prepare_queue:return
         track=self.prepare_queue[0]
         n=next((i for i,p in self.running_cues.items() if p==track),None)
-        if n is None:n=next((i for i in range(512) if i not in self.running_cues),None)
+        if n is None:n=self.deferred.get(track)
+        if n is None:
+            occupied=set(self.running_cues)|set(self.deferred.values())
+            n=next((i for i in range(512) if i not in occupied),None)
         if n is None:
             self.prepare_queue.clear()
             raise ValueError("Prepared track capacity reached (512)")
@@ -217,6 +222,7 @@ class Workspace:
                 self.start_next_prepare()
             except (ValueError,OSError) as exc:
                 self.auto_current=False
+                self.deferred.pop(path,None)
                 self.prepare_queue.clear()
                 self.model.add("Import skipped · "+display(exc)[:96])
             return True
@@ -233,12 +239,14 @@ class Workspace:
             self.auto_timeouts=0
             return False
         self.prepare_current=None
+        was_deferred=self.deferred.pop(path,None) is not None
         e=self.binding_editor
         if self.auto_current:
             self.auto_current=False
             if result==f"OK prepared {n}":
                 self.running_cues[n]=path
                 message=f"Ready · {display(path.name)}"
+                if was_deferred:self.resume_bindings()
             elif result.startswith(f"ERROR prepare {n}:"):
                 message=f"Skipped {display(path.name)} · {display(result)[:96]}"
             else:
@@ -250,6 +258,7 @@ class Workspace:
             return True
         if result==f"OK prepared {n}":
             self.running_cues[n]=path
+            if was_deferred and self.prepare_confirm is None:self.resume_bindings()
             if self.prepare_queue:
                 try:self.start_next_prepare()
                 except (ValueError,RuntimeError) as exc:
@@ -272,6 +281,28 @@ class Workspace:
             self.model.fail_exit("unexpected preparation reply")
             raise RuntimeError("Unexpected preparation reply; closing session")
         return True
+
+    def resume_bindings(self):
+        # Restore only the initial, unchanged saved map. Never play a
+        # partial group or overwrite the operator's subsequent edits.
+        e=self.binding_editor
+        if self.restoring is None or e is None:return
+        groups,stop,free=self.restoring
+        if e.dirty or (groups,stop,free)!=(e.groups,e.stop,e.free):
+            self.restoring=None
+            return
+        ready=set(map(str,self.running_cues.values()))
+        available=[g for g in groups if all(p in ready for p in g["tracks"])]
+        if available!=e.active_groups:
+            try:self.activate_groups(available,stop)
+            except (ValueError,OSError) as exc:
+                self.restoring=None
+                self.model.add("Binding restore stopped · "+display(exc)[:96])
+                return
+            e.active_groups=available
+        if available==groups:
+            self.restoring=None
+            self.model.add("Saved bindings restored")
 
     def activate_groups(self,groups,stop)->None:
         # Activate only exact prepared paths. Unknown paths are queued
@@ -327,6 +358,8 @@ class Workspace:
             self.watch.close()
             self.watch=None
         self.auto_queue.clear()
+        self.deferred.clear()
+        self.restoring=None
 
     def attach_library(self,folder,watch=None):
         self.close_library()
@@ -367,6 +400,7 @@ class Workspace:
             if st is None or not stat.S_ISREG(st.st_mode):
                 files.discard(path)
                 self.auto_queue.pop(path,None)
+                self.deferred.pop(path,None)
                 if e is not None:
                     e.meta.pop(path,None)
                     if path in e.selected:
@@ -399,7 +433,7 @@ class Workspace:
         self.queue_unprepared()
         self.library_loaded=True
 
-    def restore_state(self,initial_folder=None,*,auto_import=False,watch=None,rejected=()):
+    def restore_state(self,initial_folder=None,*,auto_import=False,watch=None,rejected=(),deferred=None):
         """Called once after the managed PCM engine is ready, never in demo."""
         if not self.live or not self.model.managed:
             raise RuntimeError("State restore requires managed live PCM")
@@ -415,6 +449,12 @@ class Workspace:
             self.files=tuple(sorted(editor.files,key=lambda p:(p.name.casefold(),p.name)))
             self.library_loaded=True
             self.queue_unprepared(rejected)
+        if deferred:
+            # Keep the original IDs even when the watcher is unavailable
+            # or an explicit cue is outside the current browser directory.
+            self.deferred=dict(deferred)
+            self.auto_queue={**dict.fromkeys(self.deferred),**self.auto_queue}
+            self.model.add(f"Preparing {len(self.deferred)} tracks")
         if rejected:
             self.model.add(f"Skipped {len(rejected)} unavailable tracks")
         # Reading the saved profile never writes or plays a track.
@@ -433,7 +473,15 @@ class Workspace:
                 self.activate_groups(available,stop)
                 editor.groups,editor.stop,editor.loaded=groups,stop,True
                 editor.active_groups=available
-                editor.message="Unavailable bindings · Load after restoring files"
+                needed={Path(p) for g in groups for p in g["tracks"]}
+                priority={p:None for p in self.deferred if p in needed}
+                if priority:
+                    from copy import deepcopy
+                    self.restoring=deepcopy((groups,stop,free))
+                    self.auto_queue={**priority,**self.auto_queue}
+                    editor.message="Restoring bindings as tracks become ready"
+                else:
+                    editor.message="Unavailable bindings · Load after restoring files"
                 self.model.add(editor.message)
             else:
                 editor.action("load")
@@ -620,6 +668,7 @@ class Workspace:
             self.switch(3)
             try:
                 occupied=dict(self.running_cues)
+                occupied.update({n:p for p,n in self.deferred.items()})
                 if self.live:
                     import cuewire_session as session
                     occupied.update({int(v[0]):Path(v[2:]) for v in session.private_profile_cues()})

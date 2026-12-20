@@ -626,6 +626,20 @@ struct Event {
     answer:Option<mpsc::Sender<String>>
 }
 
+// Linux poll(2). Wake immediately on the next control connection, retaining
+// the 20 ms upper bound for observing shutdown while idle.
+fn wait_control(listener:&UnixListener)->io::Result<()> {
+    use std::os::fd::AsRawFd;
+    #[repr(C)]
+    struct PollFd { fd:i32, events:i16, revents:i16 }
+    unsafe extern "C" { fn poll(fds:*mut PollFd,nfds:std::ffi::c_ulong,timeout:i32)->i32; }
+    let mut fd=PollFd{fd:listener.as_raw_fd(),events:1,revents:0}; // POLLIN
+    // SAFETY: fd is one initialized writable pollfd for the live borrowed listener.
+    let count=unsafe{poll(&mut fd,1,20)};
+    if count<0{return Err(io::Error::last_os_error());}
+    Ok(())
+}
+
 fn serve_socket(listener:UnixListener,tx:mpsc::Sender<Event>,running:Arc<AtomicBool>){
     while running.load(Ordering::SeqCst) && !INTERRUPTED.load(Ordering::SeqCst) {
         match listener.accept(){
@@ -651,7 +665,12 @@ fn serve_socket(listener:UnixListener,tx:mpsc::Sender<Event>,running:Arc<AtomicB
                     let _=writeln!(stream,"ERROR invalid or empty control message");
                 }
             },
-            Err(e) if e.kind()==io::ErrorKind::WouldBlock=>thread::sleep(Duration::from_millis(20)),
+            Err(e) if e.kind()==io::ErrorKind::WouldBlock=>{
+                if let Err(e)=wait_control(&listener){
+                    if e.kind()!=io::ErrorKind::Interrupted{break;}
+                }
+            }
+            Err(e) if e.kind()==io::ErrorKind::Interrupted=>continue,
             Err(_)=>break
         }
     }

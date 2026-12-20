@@ -364,13 +364,16 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
     logfd=crash.open_log("engine.log")
     child=None
     try:
-        if normalize:
-            print("[cuewire] Validating assigned tracks / measuring cache misses; Super+C cancels",flush=True)
-        # Per-file analyzer bounds are 60s SHA + 120s FFmpeg + teardown.
-        # Large explicit libraries retain a finite total startup deadline.
-        prepare_timeout=max(1900.0,185.0*len(cues)+30.0)
+        # Only the managed UI can finish imports after showing its first
+        # frame. Legacy profiles with duplicate paths need the eager path,
+        # because live import admits one ID per path.
+        paths={Path(v.partition("=")[2]):int(v.partition("=")[0]) for v in cues}
+        defer=normalize and len(paths)==len(cues)
         env={**os.environ,"RUST_BACKTRACE":"1"}
         env.pop("CUEWIRE_LOUDNESS_CACHE",None)
+        env.pop("CUEWIRE_DEFER_ANALYSIS",None)
+        if defer:env["CUEWIRE_DEFER_ANALYSIS"]="1"
+        prepare_timeout=15.0 if defer else max(1900.0,185.0*len(cues)+30.0)
         if normalize and not os.environ.get("CUEWIRE_NO_LOUDNESS_CACHE"):
             try:
                 cache=crash.base(ROOT).parent/"loudness-cache-v1"
@@ -402,17 +405,21 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
         elapsed=round((time.monotonic()-started)*1000)
         details=diagnostic_tail(logfd,2*1024*1024)
         hits=details.count("loudness cache HIT ")
-        misses=details.count("loudness cache MISS ")
+        misses=details.count("loudness cache MISS ")+details.count("deferred analysis cue=")
         crash.event("engine-ready",elapsed_ms=elapsed,cache_hits=hits,cache_misses=misses)
         print(f"[cuewire] Engine ready: {elapsed/1000:.3f}s; loudness cache hits={hits}, misses={misses}",flush=True)
         rejected=set()
+        deferred={}
         if normalize:
             import cuewire_console as protocol
             ready=confirmed_cues(cues,protocol.request("prepared-ids",timeout_seconds=1.0))
-            rejected={Path(v.partition("=")[2]) for v in set(cues)-set(ready)}
-            if rejected:
-                crash.event("library-rejected",count=len(rejected))
-                print(f"[cuewire] Skipped {len(rejected)} unavailable tracks. See engine.log",flush=True)
+            if defer:
+                ready_ids={int(v.partition("=")[0]) for v in ready}
+                deferred={path:n for path,n in paths.items() if n not in ready_ids}
+                crash.event("library-deferred",count=len(deferred))
+            else:
+                rejected={Path(v.partition("=")[2]) for v in set(cues)-set(ready)}
+                if rejected:crash.event("library-rejected",count=len(rejected))
             cues=ready
         import cuewire_tui
         # We are in the single emergency-kill cgroup with all engine
@@ -423,7 +430,7 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
                                             live=True,managed=True,workspace=True,
                                             cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None),
                                             restore_state=True,initial_folder=library_folder,
-                                            auto_import=normalize,library_watch=library_watch,rejected=rejected)
+                                            auto_import=normalize,library_watch=library_watch,rejected=rejected,deferred=deferred)
             except RuntimeError as exc:
                 crash.failure("tui-runtime-failure",detail=str(exc)[:500],engine_exit=child.poll(),acoustic_exit=acoustic_child.poll() if acoustic_child is not None else None)
                 print(f"[cuewire] engine exit={child.poll()} acoustic exit={acoustic_child.poll() if acoustic_child is not None else 'disabled'}",file=sys.stderr,flush=True)
@@ -612,6 +619,9 @@ def main(argv:list[str]|None=None)->int:
     try:
         if a.library_dir is not None and (a.cue or not a.pcm or not (a.run or a.inside_scope)):
             raise SessionError("--library-dir requires managed PCM run and excludes --cue")
+        if a.bootstrap and a.run:
+            os.environ["CUEWIRE_START_NS"]=str(time.monotonic_ns())
+            os.environ.pop("CUEWIRE_VERIFIED_NS",None)
         if a.bootstrap and (not a.acoustic or not a.pcm or not (a.run or a.inside_scope) or not a.workspace or not (a.hotkeys or a.hotkeys_token) or a.acoustic_bridge):
             raise SessionError("--bootstrap requires managed acoustic PCM and builds its own bridge")
         if a.force_private_python and (not a.bootstrap or a.acoustic_python):
@@ -673,7 +683,9 @@ def main(argv:list[str]|None=None)->int:
                 crash.event("hotkeys-ready")
             if a.bootstrap:
                 import cuewire_bootstrap as bootstrap
+                crash.event("bootstrap-start")
                 BIN, a.acoustic_python, a.acoustic_bridge = bootstrap.prepare(ROOT, Path(a.runtime_dir), a.acoustic_python, a.wheelhouse, a.force_private_python)
+                crash.event("bootstrap-finished")
             crash.event("library-validation-start")
             folder=a.library_dir
             if a.pcm and folder is None and not a.cue:

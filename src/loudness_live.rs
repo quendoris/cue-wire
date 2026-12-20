@@ -198,12 +198,35 @@ fn analyze_with_priority(path:&Path,low_priority:bool)->Result<Track,String>{
     eprintln!("[cuewire] loudness cache MISS elapsed_ms={}",started.elapsed().as_millis());
     Ok(t)
 }
+// Managed startup must never run a per-track hash or FFmpeg decoder.
+// Strict verification, a cache miss or an invalid entry all go through the
+// existing live importer at low priority, with the same validation as before.
+fn startup_hit(c:&Cache,path:&Path)->Option<Track>{
+    if c.verify{return None;}
+    let mut file=wav_stream::open_regular(path).ok()?;
+    let stamp=FileStamp::of(&file).ok()?;
+    let t=c.read(stamp)?;
+    let (fmt,_)=wav_stream::audio_args(path,&mut file).ok()?;
+    if fmt.is_some_and(|f| f.frames*1000 < u64::from(f.rate)*400)
+        || FileStamp::of(&file).ok()?!=stamp{return None;}
+    Some(t)
+}
 pub fn prepare(config:&Config)->Result<Library,String>{
     let started=Instant::now();
     let mut library=Library::new();
+    let defer=std::env::var_os("CUEWIRE_DEFER_ANALYSIS").as_deref()==Some(std::ffi::OsStr::new("1"));
     for (id,path) in &config.cues{
         if crate::INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst){
             return Err("analysis interrupted".into());
+        }
+        if defer{
+            if let Some(t)=cache().and_then(|c|startup_hit(c,path)){
+                library.insert(*id,t);
+                eprintln!("[cuewire] loudness cache HIT startup cue={id}");
+            }else{
+                eprintln!("[cuewire] deferred analysis cue={id}");
+            }
+            continue;
         }
         let t=match analyze(path){
             Ok(t)=>t,
@@ -238,7 +261,7 @@ Summary:\n Integrated loudness:\n I: -12.3 LUFS\n Threshold: -22.3 LUFS\n Loudne
         struct Temp(PathBuf);
         impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
         let _cleanup=Temp(root.clone());
-        let path=root.join("source");
+        let path=root.join("source.flac");
         fs::write(&path,b"source contents").unwrap();
         let file=File::open(&path).unwrap();
         let stamp=FileStamp::of(&file).unwrap();
@@ -247,7 +270,10 @@ Summary:\n Integrated loudness:\n I: -12.3 LUFS\n Threshold: -22.3 LUFS\n Loudne
         let original=track(stamp,"a".repeat(64),measured).unwrap();
         assert!(c.read(stamp).is_none());
         c.write(&original).unwrap();
-        let hit=c.read(stamp).unwrap();
+        let hit=startup_hit(&c,&path).unwrap();
+        c.verify=true;
+        assert!(startup_hit(&c,&path).is_none());
+        c.verify=false;
         assert_eq!(hit.measured,original.measured);
         assert_eq!(hit.sha256,original.sha256);
         assert_eq!(hit.plan,original.plan);
@@ -262,6 +288,7 @@ Summary:\n Integrated loudness:\n I: -12.3 LUFS\n Threshold: -22.3 LUFS\n Loudne
         let changed=FileStamp::of(&file).unwrap();
         assert_ne!(stamp,changed);
         assert!(c.read(changed).is_none());
+        assert!(startup_hit(&c,&path).is_none());
     }
     #[test]
     fn reads_final_summary_and_units(){

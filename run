@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Manual Arch/Hyprland launch. Builds and wheel installs require an explicit mode.
 set -euo pipefail
+export CUEWIRE_SHELL_START=${EPOCHREALTIME:-}
 cd -- "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")"
 export PYTHONDONTWRITEBYTECODE=1
 case "${1:-}" in

@@ -37,7 +37,7 @@ class NativeTests(unittest.TestCase):
                  patch.object(boot, "choose_python", side_effect=AssertionError), \
                  patch.object(boot, "checked", return_value=MagicMock(stdout="")) as commands, \
                  patch.object(boot, "build_bridge", side_effect=build), \
-                 patch.object(prepared.os, "execv") as launch, patch.dict(os.environ):
+                 patch.object(prepared.session, "main", return_value=130) as launch, patch.dict(os.environ):
                 prepared._prepare_locked(args)
                 self.assertEqual([call.args[0][0] for call in commands.call_args_list],
                                  ["pkg-config", "cargo"])
@@ -45,9 +45,9 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(data["dsp"], "native")
                 self.assertNotIn("python", data)
                 commands.reset_mock()
-                prepared.run(args)
+                self.assertEqual(prepared.run(args), 130)
                 commands.assert_not_called()
-                argv = launch.call_args.args[1]
+                argv = launch.call_args.args[0]
                 self.assertIn("--native-dsp", argv)
                 self.assertNotIn("--acoustic-python", argv)
                 bridge.write_bytes(b"modified")

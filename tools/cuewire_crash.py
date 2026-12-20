@@ -86,6 +86,50 @@ def event(name, **fields):
             pass  # Never stop an active audio session because logging failed.
 
 
+def first_frame(start, flushed, *, tty_ms, render_ms, write_ms):
+    """Record the first flushed interactive screen, even on a clean exit.
+    Only numeric offsets and counters leave the private session journal.
+    """
+    elapsed = (flushed-start)//1_000_000
+    event("first-frame", elapsed_ms=elapsed, tty_ms=tty_ms, render_ms=render_ms,
+          write_ms=write_ms)
+    if ACTIVE is None:
+        return
+    stages = ("guardian-start", "scope-entered", "hotkeys-ready", "bootstrap-start",
+              "bootstrap-finished", "library-validation-start", "library-validation-finished",
+              "devices-resolved", "acoustic-start", "acoustic-ready", "engine-start",
+              "engine-ready", "library-deferred", "workspace-ready")
+    offsets = {}
+    report = dict(schema=1, elapsed_ms=elapsed, tty_ms=tty_ms, render_ms=render_ms,
+                  write_ms=write_ms, offsets_ms=offsets)
+    try:
+        private_dir(ACTIVE)
+        verified = int(os.environ.get("CUEWIRE_VERIFIED_NS", "0"))
+        if start <= verified <= flushed:
+            offsets["verified"] = (verified-start)//1_000_000
+        fd = open_file(ACTIVE / "events.jsonl", os.O_RDONLY)
+        with os.fdopen(fd, "rb") as f:
+            for line in f.read(65536).splitlines():
+                row = json.loads(line)
+                name = row["event"]
+                if name not in stages:
+                    continue
+                offsets[name] = (row["monotonic_ns"]-start)//1_000_000
+                if name == "engine-ready":
+                    for key in ("cache_hits", "cache_misses"):
+                        report[key] = int(row[key])
+                if name == "library-deferred":
+                    report["deferred"] = int(row["count"])
+        offsets["first-frame"] = elapsed
+        audit = ACTIVE.parent.parent
+        private_dir(audit, exact=False)
+        pending = ACTIVE / "startup.pending"
+        write_record(pending, report)
+        os.replace(pending, audit / "last-startup.json")
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        event("startup-report-unavailable")
+
+
 def begin(root, token):
     path = pending(root, token)
     path.mkdir(mode=0o700)

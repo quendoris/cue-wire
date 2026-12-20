@@ -21,6 +21,7 @@ import argparse
 import codecs
 import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 import math
 import re
 import os
@@ -69,7 +70,18 @@ MAX_FEED = 48
 
 def blend(a: tuple[int,int,int], b: tuple[int,int,int], amount: float):
     amount = max(0.0, min(1.0, amount))
-    return tuple(round(a[i]*(1-amount)+b[i]*amount) for i in range(3))
+    return _mix_color(a,b,amount)
+
+
+def _mix_color(a,b,amount):
+    inv=1-amount
+    return (round(a[0]*inv+b[0]*amount),round(a[1]*inv+b[1]*amount),
+            round(a[2]*inv+b[2]*amount))
+
+
+@lru_cache(maxsize=256)
+def _panel_color(background,alpha):
+    return blend(background,SITE_PANEL,alpha)
 
 
 def mark_at(px: float, py: float) -> bool:
@@ -101,20 +113,28 @@ def mark_at_screen(x: int, y: int, width: int, height: int) -> bool:
     return mark_at(px,py)
 
 
+@lru_cache(maxsize=4)
+def _mark(width,height):
+    # Only the central 46 x 22 rectangle can intersect the polygon.
+    left=max(0,(width-46)//2)
+    top=max(0,(height-22)//2)
+    return frozenset((x,y) for y in range(top,min(height,top+22))
+                     for x in range(left,min(width,left+46))
+                     if mark_at_screen(x,y,width,height))
+
+
+def _field(nx,ny,phase,marked):
+    wave=.5+.5*math.sin(phase+nx*2.3+ny*.9)
+    background=_mix_color(SITE_DARK,SITE_FIELD,.17+.31*wave)
+    glow=.10+.15*(.5+.5*math.sin(phase*.62-nx*3.3+ny*.7))
+    background=_mix_color(background,SITE_SECOND,glow)
+    return _mix_color(background,SITE_ACCENT,.13) if marked else background
+
+
 def field_color(x: int, y: int, width: int, height: int, seconds: float):
     """Continuous dark gradient, finite, deterministic, gently animated."""
-    nx = x / max(1,width-1)
-    ny = y / max(1,height-1)
-    # Period > 1 minute; primary background still graphite.
-    phase = seconds * (2*math.pi/79)
-    wave = .5 + .5*math.sin(phase + nx*2.3 + ny*.9)
-    shade = .17 + .31*wave
-    background = blend(SITE_DARK, SITE_FIELD, shade)
-    glow = .10 + .15*(.5+.5*math.sin(phase*.62 - nx*3.3 + ny*.7))
-    background = blend(background,SITE_SECOND,glow)
-    if mark_at_screen(x,y,width,height):
-        background = blend(background,SITE_ACCENT,.13)
-    return background
+    return _field(x/max(1,width-1),y/max(1,height-1),seconds*(2*math.pi/79),
+                  (x,y) in _mark(width,height))
 
 
 @dataclass(frozen=True)
@@ -568,17 +588,18 @@ class Canvas:
     def __init__(self,width:int,height:int,seconds:float):
         self.width=width
         self.height=height
-        self.cells=[
-            [Cell(bg=field_color(x,y,width,height,seconds)) for x in range(width)]
-            for y in range(height)]
-        # The actual Quendoris polygon is visible in monochrome snapshots
-        # too, not only as a truecolor background tint.
+        phase=seconds*(2*math.pi/79)
+        nx=[x/max(1,width-1) for x in range(width)]
+        mark=_mark(width,height)
+        self.cells=[]
         for y in range(height):
-            for x in range(width):
-                if mark_at_screen(x,y,width,height):
-                    cell=self.cells[y][x]
-                    cell.char="·"
-                    cell.fg=blend(cell.bg,SITE_ACCENT,.23)
+            ny=y/max(1,height-1)
+            self.cells.append([Cell(bg=_field(u,ny,phase,(x,y) in mark))
+                               for x,u in enumerate(nx)])
+        for x,y in mark:
+            cell=self.cells[y][x]
+            cell.char="·"
+            cell.fg=blend(cell.bg,SITE_ACCENT,.23)
 
     def cell(self,x:int,y:int,char:str=" ",fg=TEXT,bg=None,bold=False):
         if 0<=x<self.width and 0<=y<self.height:
@@ -603,7 +624,7 @@ class Canvas:
             for xx in range(r.x,r.x+r.w):
                 if 0<=xx<self.width and 0<=yy<self.height:
                     b=self.cells[yy][xx].bg
-                    self.cells[yy][xx].bg=blend(b,SITE_PANEL,fill_alpha)
+                    self.cells[yy][xx].bg=_panel_color(b,fill_alpha)
         for xx in range(r.x+1,r.x+r.w-1):
             self.cell(xx,r.y,"─",edge)
             self.cell(xx,r.y+r.h-1,"─",edge)
@@ -882,7 +903,7 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
              managed:bool=False,workspace:bool=False,
              cues:tuple[str,...]=(),workspace_tab:int=0,engine_alive=None,
              restore_state:bool=False,initial_folder=None,auto_import=False,
-             library_watch=None,rejected=())->int:
+             library_watch=None,rejected=(),deferred=None)->int:
     if managed and not live:
         raise ValueError("Managed UI requires real authenticated live backend")
     state=LiveModel(motion=not no_motion,mono=mono,
@@ -897,19 +918,18 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
         from cuewire_workspace import Workspace
         work=Workspace(state,cues)
         if restore_state:
-            try:work.restore_state(initial_folder,auto_import=auto_import,watch=library_watch,rejected=rejected)
+            try:work.restore_state(initial_folder,auto_import=auto_import,watch=library_watch,rejected=rejected,deferred=deferred)
             except (ValueError,OSError,RuntimeError) as exc:
                 work.close_library()
                 raise RuntimeError("Saved CueWire state could not be restored: "+str(exc)) from exc
         work.switch(workspace_tab)
+    timing_start=None
     if managed and restore_state:
         import cuewire_crash as crash
         start=os.environ.get("CUEWIRE_START_NS","")
-        if start.isdecimal() and len(start)<=20:
-            elapsed=(time.monotonic_ns()-int(start))//1_000_000
-            crash.event("workspace-ready",elapsed_ms=elapsed)
-            state.add(f"Ready in {elapsed} ms · launch verification to workspace")
-            print(f"[cuewire] Workspace ready in {elapsed} ms",flush=True)
+        if start.isdecimal() and len(start)<=20 and 0<int(start)<=time.monotonic_ns():
+            timing_start=int(start)
+            crash.event("workspace-ready",elapsed_ms=(time.monotonic_ns()-timing_start)//1_000_000)
     reader=KeyReader()
     last_key=time.monotonic()
     last_frame=0.0
@@ -929,7 +949,10 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
         prior[sig]=signal.getsignal(sig)
         signal.signal(sig,end_from_signal)
     try:
+        entering=time.monotonic_ns()
         with TerminalSession() as terminal:
+            entered=time.monotonic_ns()
+            first=True
             while not state.terminated:
                 terminal.mouse(work is not None)
                 if engine_alive is not None and not engine_alive():
@@ -939,12 +962,12 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                 # including global hotkeys, without observing keyboard events.
                 # Faster polling only in the Mixer; no compositor polling.
                 poll_interval=.5 if work is not None and work.tab==4 else 3.0
-                if (live and not state.waiting_quit
+                if (not first and live and not state.waiting_quit
                         and now-state.last_refresh>=poll_interval):
                     state.refresh()
                     last_frame=0.0
                 if state.terminated:break
-                if work is not None and work.tick(now):
+                if not first and work is not None and work.tick(now):
                     last_frame=0.0
                 if state.terminated:break
                 w,h=shutil.get_terminal_size((100,32))
@@ -952,16 +975,28 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
                     sys.stdout.write("\x1b[2J")
                     last_size=(w,h)
                     last_frame=0.0
-                if now-last_frame >= (FRAME_INTERVAL if state.motion else 5):
+                if first or now-last_frame >= (FRAME_INTERVAL if state.motion else 5):
+                    rendering=time.monotonic_ns()
                     if work is None:
                         canvas,_=paint(state,w,h,now)
                     else:
                         from cuewire_workspace import paint as paint_workspace
                         canvas,_=paint_workspace(work,w,h,now)
-                    sys.stdout.write((
-                        canvas.mono_ansi() if mono else canvas.ansi()))
+                    frame_text=canvas.mono_ansi() if mono else canvas.ansi()
+                    writing=time.monotonic_ns()
+                    sys.stdout.write(frame_text)
                     sys.stdout.flush()
                     last_frame=now
+                    if first and timing_start is not None:
+                        flushed=time.monotonic_ns()
+                        crash.first_frame(timing_start,flushed,
+                            tty_ms=(entered-entering)//1_000_000,
+                            render_ms=(writing-rendering)//1_000_000,
+                            write_ms=(flushed-writing)//1_000_000)
+                        state.add(f"First frame {(flushed-timing_start)//1_000_000} ms"
+                                  + (f" · {len(work.auto_queue)} queued" if work and work.auto_queue else ""))
+                        last_frame=0.0
+                    first=False
                     if capture_dir and not mono:
                         capture_frame=(canvas,work.tab if work is not None else None)
                 stdin=sys.stdin.fileno()

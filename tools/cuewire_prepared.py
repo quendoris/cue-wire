@@ -9,9 +9,22 @@ import os
 from pathlib import Path
 import shutil
 import stat
-import subprocess
 import sys
 import time
+
+# Translate Bash's launch timestamp to the monotonic clock once, then use
+# that clock across exec and systemd scope boundaries.
+def launch_start():
+    now = time.monotonic_ns()
+    sec, _, us = os.environ.pop("CUEWIRE_SHELL_START", "").replace(",", ".").partition(".")
+    if sec.isdecimal() and len(sec) <= 12 and us.isdecimal() and len(us) == 6:
+        age = time.time_ns() - (int(sec) * 1_000_000 + int(us)) * 1000
+        if 0 <= age <= min(now, 600_000_000_000):
+            return now - age
+    return now
+
+
+START_NS = launch_start()
 
 sys.dont_write_bytecode = True
 import cuewire_bootstrap as bootstrap
@@ -84,7 +97,8 @@ def _prepare_locked(a):
     bootstrap.build_bridge(ROOT, BRIDGE, flags, env)
     if revision() != head:
         raise RuntimeError("Source revision changed during preparation")
-    for p in (BIN, BRIDGE) if python is None else (BIN, BRIDGE, python):
+    executables = (BIN, BRIDGE) if python is None else (BIN, BRIDGE, python)
+    for p in executables:
         if not p.is_file() or not os.access(p, os.X_OK):
             raise RuntimeError("Missing prepared executable: " + str(p))
     record = {"schema": 2, "commit": head, "engine_sha256": digest(BIN),
@@ -134,10 +148,15 @@ def run(a):
         if getattr(a, flag):
             args.append("--" + flag.replace("_", "-"))
     os.environ.update(PYTHONDONTWRITEBYTECODE="1", OPENBLAS_NUM_THREADS="1",
-                      CUEWIRE_START_NS=str(started),
+                      CUEWIRE_START_NS=str(START_NS),
+                      CUEWIRE_VERIFIED_NS=str(time.monotonic_ns()),
                       CUEWIRE_PREPARED_REVISION=data["commit"],
                       CUEWIRE_PREPARED_ENGINE_SHA256=data["engine_sha256"])
     print(f"[cuewire/prepared] Verified prepared executables in {(time.monotonic_ns()-started)/1e9:.3f}s", flush=True)
+    if native:
+        # Already in the guardian interpreter. Only the inner scope
+        # needs a separate process.
+        return session.main(args[2:])
     os.execv(sys.executable, args)
 
 
@@ -164,7 +183,7 @@ def main():
         if a.mode == "prepare":
             prepare(a)
         else:
-            run(a)
+            return run(a)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         print("[cuewire/prepared] " + str(exc), file=sys.stderr)
         return 2

@@ -270,12 +270,17 @@ def socket_path()->Path:
     return parent/"cuewire-v0.1.sock"
 
 
-def refuse_existing()->None:
+def refuse_existing(*,recover_stale=False)->None:
     if scope_active():
         raise SessionError("CueWire scope already active; refusing takeover")
     endpoint=socket_path()
+    if recover_stale and (endpoint.is_symlink() or endpoint.exists()):
+        # Only managed launch/prepare call this while holding runtime_lock.
+        import cuewire_dynamic_hotkeys as hotkeys
+        if hotkeys.clean_stale_socket():
+            print("[cuewire] Recovered stale control socket",flush=True)
     if endpoint.is_symlink() or endpoint.exists():
-        raise SessionError("CueWire socket already exists; never hijack or delete it")
+        raise SessionError("CueWire socket already exists, refusing takeover")
 
 
 def wait_live(child:subprocess.Popen, mic:str,monitor:str,timeout:float=7.0,*,acoustic_child=None)->None:
@@ -458,33 +463,30 @@ def run_with_hotkeys(args:list[str])->int:
     A private runtime lock serializes opt-in launches. The token exists
     before any Lua registration; partial installs are cleaned too.
     """
-    import fcntl
+    import cuewire_dynamic_hotkeys as hotkeys
+    runtime=socket_path().parent
+    with hotkeys.runtime_lock(runtime):
+        return _run_locked(args,runtime)
+
+
+def _run_locked(args,runtime):
     import secrets
     import cuewire_dynamic_hotkeys as hotkeys
     import cuewire_keymap
-    path=socket_path().parent/"cuewire-dynamic.lock"
-    fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
     token=secrets.token_hex(16)
     prior={}
     journal=None
     try:
-        meta=os.fstat(fd)
-        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid()
-                or meta.st_mode&0o777!=0o600):
-            raise SessionError("Unsafe dynamic hotkey lock")
-        try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise SessionError("Another CueWire hotkey guardian is active") from exc
-        refuse_existing()
-        # Check before launch; install will check again INSIDE the scope.
+        refuse_existing(recover_stale=True)
         hotkeys.require_lua()
-        issues=hotkeys.conflicts(cuewire_keymap.read_profile(),hotkeys.bindings())
-        if issues:raise SessionError("Hotkey conflicts: "+"; ".join(issues))
-        # Recover only when no previous writer can still be alive.
-        if any(crash.base(ROOT).glob(".pending-*")):
-            hotkeys.require_inactive()
-            for saved in crash.recover(ROOT,path.parent):
+        pending=[p.name.removeprefix(".pending-") for p in crash.base(ROOT).glob(".pending-*")
+                 if crash.TOKEN.fullmatch(p.name.removeprefix(".pending-"))]
+        rows=hotkeys.recover_handles(hotkeys.bindings(),pending=pending)
+        if pending:
+            for saved in crash.recover(ROOT,runtime):
                 print("[cuewire] Recovered unfinished crash journal: "+str(saved),file=sys.stderr)
+        issues=hotkeys.conflicts(cuewire_keymap.read_profile(),rows)
+        if issues:raise SessionError("Hotkey conflicts: "+"; ".join(issues))
         journal=crash.begin(ROOT,token)
         crash.ACTIVE=journal
         received_signal=None
@@ -557,7 +559,7 @@ def run_with_hotkeys(args:list[str])->int:
                 cleanup_ok=False
                 crash.failure("socket-cleanup-failed",detail=str(exc)[:500])
         try:
-            crash.collect_panic(path.parent,journal,token)
+            crash.collect_panic(runtime,journal,token)
         except (OSError,RuntimeError,ValueError,KeyError) as exc:
             crash.failure("panic-marker-unreadable",detail=str(exc)[:300])
         crash.event("guardian-finished",returncode=outcome,cleanup_verified=cleanup_ok)
@@ -574,7 +576,6 @@ def run_with_hotkeys(args:list[str])->int:
             signal.signal(sig,handler)
         if journal is not None:
             crash.ACTIVE=None
-        os.close(fd)
 
 
 def main(argv:list[str]|None=None)->int:
@@ -706,9 +707,8 @@ def main(argv:list[str]|None=None)->int:
                                   a.no_motion,a.mono)
             finally:
                 if watch is not None:watch.close()
-        # --run: refuse takeover before creating any scoped process.
-        # No lengthy wpctl/pw-dump or user profile work outside scope.
-        refuse_existing()
+        # Managed launches perform orphan checks only after taking the lock.
+        if not a.hotkeys:refuse_existing()
         args=["systemd-run","--user","--scope","--collect",
               "--unit="+SCOPE,"--description="+DESCRIPTION,"--",
               sys.executable,str(SCRIPT),"--inside-scope",

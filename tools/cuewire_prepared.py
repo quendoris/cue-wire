@@ -46,7 +46,13 @@ def secure_work():
 
 def prepare(a):
     # Explicit installation only. This is not an audio session.
-    session.refuse_existing()
+    import cuewire_dynamic_hotkeys as hotkeys
+    with hotkeys.runtime_lock(session.socket_path().parent):
+        session.refuse_existing(recover_stale=True)
+        _prepare_locked(a)
+
+
+def _prepare_locked(a):
     head = revision()
     missing = [c for c in (*bootstrap.HOST, "git") if not shutil.which(c)]
     if missing:

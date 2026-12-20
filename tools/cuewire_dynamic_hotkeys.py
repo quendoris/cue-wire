@@ -10,6 +10,7 @@ Both expose opaque Lua registry IDs.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import argparse
 import errno
 import fcntl
@@ -486,64 +487,92 @@ def runtime_directory()->Path:
     return p
 
 
-def clean_stale_socket()->None:
-    """Only after scope is gone; never unlink an active or foreign socket."""
-    require_inactive()
-    p=runtime_directory()/"cuewire-v0.1.sock"
-    try:before=p.lstat()
-    except FileNotFoundError:return
-    if (not stat.S_ISSOCK(before.st_mode) or before.st_uid!=os.getuid()
-            or before.st_mode&0o777!=0o600):
-        raise HotkeyError("Unexpected runtime endpoint; left untouched")
-    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as probe:
-        probe.settimeout(.15)
-        try:probe.connect(str(p))
-        except OSError as exc:
-            if exc.errno not in (errno.ECONNREFUSED,errno.ENOENT):
-                raise HotkeyError("Socket liveness uncertain; left untouched") from exc
-        else:
-            raise HotkeyError("Socket still listening; left untouched")
-    try:now=p.lstat()
-    except FileNotFoundError:return
-    if (now.st_dev,now.st_ino)!=(before.st_dev,before.st_ino):
-        raise HotkeyError("Socket changed during verification")
-    p.unlink()
-
-
-def recover()->None:
-    """Manual recovery if the OUTER guardian itself was killed."""
-    fd=os.open(runtime_directory()/"cuewire-dynamic.lock",
+@contextmanager
+def runtime_lock(directory:Path):
+    """Serialize prepared builds, managed launch and orphan cleanup."""
+    fd=os.open(directory/"cuewire-dynamic.lock",
                os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
     try:
         meta=os.fstat(fd)
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid!=os.getuid()
-                or meta.st_mode&0o777!=0o600):
+                or stat.S_IMODE(meta.st_mode)!=0o600 or meta.st_nlink!=1):
             raise HotkeyError("Unsafe runtime lock")
         try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise HotkeyError("Foreground guardian still owns this session") from exc
-        require_inactive()
-        rows=bindings()
-        tokens=set()
-        for row in rows:
-            desc=str(row.get("description",""))
-            match=re.fullmatch(re.escape(PREFIX)+r"([0-9a-f]{32}) (?:cue:[0-9]|stop|panic|free:[A-Za-z0-9_+]{1,80})(?: alias)?",desc)
-            if match:
-                tokens.add(match.group(1))
-        for token in tokens:
-            release(token)
-        # If an install failed before creating a first handle, clear just
-        # our empty owner table. Never remove arbitrary binds by keysym.
+            raise HotkeyError("CueWire session or preparation already running") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
+def clean_stale_socket()->bool:
+    """Caller holds runtime_lock. Only ECONNREFUSED proves a stale stream."""
+    require_inactive()
+    p=runtime_directory()/"cuewire-v0.1.sock"
+    try:before=p.lstat()
+    except FileNotFoundError:return False
+    if (not stat.S_ISSOCK(before.st_mode) or before.st_uid!=os.getuid()
+            or stat.S_IMODE(before.st_mode)!=0o600 or before.st_nlink!=1):
+        raise HotkeyError("Unexpected runtime endpoint, left untouched")
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as probe:
+        probe.settimeout(.15)
+        try:probe.connect(str(p))
+        except OSError as exc:
+            if exc.errno==errno.ENOENT:return False
+            if exc.errno!=errno.ECONNREFUSED:
+                raise HotkeyError("Socket liveness uncertain, left untouched") from exc
+        else:
+            raise HotkeyError("CueWire socket still listening, left untouched")
+    # Another process can bind before listen(). A live kernel endpoint
+    # under this pathname is never an orphan, even on ECONNREFUSED.
+    with open("/proc/net/unix","rb") as entries:
+        for line in entries:
+            row=line.rstrip(b"\n").split(None,7)
+            if len(row)==8 and row[7]==os.fsencode(p):
+                raise HotkeyError("CueWire socket is still bound, left untouched")
+    try:now=p.lstat()
+    except FileNotFoundError:return False
+    def identity(st):
+        return st.st_dev,st.st_ino,st.st_ctime_ns,st.st_uid,st.st_mode,st.st_nlink
+    if identity(now)!=identity(before):
+        raise HotkeyError("Socket changed during verification")
+    p.unlink()
+    return True
+
+
+def recover_handles(rows,*,pending=(),manual=False):
+    """Only release handles belonging to our Lua owner and exact token."""
+    tagged=[str(r.get("description","")) for r in rows
+            if str(r.get("description","")).startswith(PREFIX)]
+    if not tagged and not pending and not manual:return rows
+    require_inactive()
+    tokens=set()
+    for desc in tagged:
+        match=re.fullmatch(re.escape(PREFIX)+r"([0-9a-f]{32}) (?:cue:[0-9]|stop|panic|free:[A-Za-z0-9_+]{1,80})(?: alias)?",desc)
+        if not match:raise HotkeyError("Unidentified dynamic registrations remain")
+        tokens.add(match.group(1))
+    for token in tokens:release(token)
+    # Interrupted before the first registration. Match the exact pending
+    # session token before removing its empty owner on automatic recovery.
+    for token in set(pending)-tokens:
+        lua_eval(render_release(token))
+    if manual:
         lua_eval(f"local o = _G.{GLOBAL}; if o and #o.handles == 0 then _G.{GLOBAL} = nil end")
-        if any(str(row.get("description","")).startswith(PREFIX) for row in bindings()):
-            raise HotkeyError("Unidentified dynamic registrations remain")
+    rows=bindings()
+    if any(str(row.get("description","")).startswith(PREFIX) for row in rows):
+        raise HotkeyError("Unidentified dynamic registrations remain")
+    return rows
+
+
+def recover()->None:
+    """Manual recovery if the outer guardian itself was killed."""
+    with runtime_lock(runtime_directory()):
         clean_stale_socket()
+        recover_handles(bindings(),manual=True)
         import cuewire_crash as crash
         for saved in crash.recover(ROOT,runtime_directory()):
             print("[cuewire] Recovered unfinished crash journal: "+str(saved))
         print("PASS: no remaining identified temporary CueWire bindings")
-    finally:
-        os.close(fd)
 
 
 def main(argv:list[str]|None=None)->int:

@@ -22,6 +22,21 @@ def scenes():
             x[i:i+312] += rng.normal(0, 4000, 312) * np.exp(-np.arange(312)/67)
         x[13411:13413] = [-32768, 32767]
         yield f'clicks-{hz}', np.rint(x).clip(-32768, 32767).astype('<i2')
+    # Time-varying harmonic series, quiet gaps, broadband vetoes and
+    # overlapping attacks, exercising many wraps of the fixed-size caches.
+    rng = np.random.default_rng(497)
+    t = np.arange(48000*15) / 48000
+    pitch = 123 + 77*np.sin(t*3.2) + 42*np.sin(t*7.3)
+    phase = 2*np.pi*np.cumsum(pitch)/48000
+    x = rng.normal(0, 24, len(t))
+    x += (np.sin(t*7.5)+.4).clip(0, 1) * sum(
+        (2800/i)*np.sin(phase*i) for i in range(1, 13))
+    for _ in range(120):
+        i = rng.integers(0, len(t)-5000)
+        n = rng.integers(120, 5000)
+        x[i:i+n] += rng.normal(0, rng.uniform(700, 9000), n) * np.exp(
+            -np.arange(n)/rng.uniform(20, 2000))
+    yield 'changing-pitch', np.rint(x).clip(-32768, 32767).astype('<i2')
     for path in sys.argv[1:]:
         yield Path(path).name, read_pcm(path)
 
@@ -57,6 +72,9 @@ def main():
                 return p.stdout, tuple(map(int, p.stderr.split()))
             data, stats = run(512)
             assert (data, stats) == run(137)
+            if name == 'changing-pitch':
+                for size in (1, 47, 240, 511):
+                    assert (data, stats) == run(size)
             result = np.frombuffer(data, dtype='<i2')
             assert len(result) == len(expected), (name, len(result), len(expected))
             diff = np.abs(result.astype(np.int32) - expected)

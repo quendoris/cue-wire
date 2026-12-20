@@ -25,7 +25,7 @@ Install the [host prerequisites](docs/offline-launch.md). Prepare a clean Git ch
 ./run --library-dir "$HOME/Music"
 ```
 
-Use `./run` on subsequent launches and `./run --prepare --refresh` after updating the source. If necessary, obtain the local NumPy and SciPy pack ahead of time with `python3 tools/prepare_release_wheels.py`. Source archives without Git metadata can use `./run --bootstrap --library-dir "$HOME/Music"` for a temporary build.
+Use `./run` on subsequent launches and `./run --prepare --refresh` after updating the source. The standard launch uses C for microphone processing. It requires only the Python standard library for the UI and supervision. Source archives without Git metadata can use `./run --bootstrap --library-dir "$HOME/Music"` for a temporary build.
 
 Copy or move audio into the open directory. CueWire lists the new track and measures its loudness. Assign keys manually. See the [illustrated guide](docs/user-guide.md) and [M9.8 notes](docs/research/M9.8-runtime.md).
 
@@ -53,11 +53,11 @@ Red shows the voice branch, blue the music branch and the gold contour the measu
 
 ### No resident CueWire service
 
-Press Ctrl+C in the terminal for a normal exit. Once temporary hotkeys are registered, Super+C terminates the managed CueWire scope. The launcher reuses compatible Python packages or installs verified local wheels into a private temporary environment. Native components build offline; system packages and default audio devices remain untouched. Session files are removed only after the scope is confirmed inactive.
+Press Ctrl+C in the terminal for a normal exit. Once temporary hotkeys are registered, Super+C terminates the managed CueWire scope. After a forced terminal close the launcher checks for abandoned sockets before restarting. Native components build offline. System packages and default audio devices remain untouched.
 
 ## Under the surface
 
-Rust and C handle PCM transport and mixing. Python handles the interface, process management and spectral processing. For the transport model, Lean 4.36.0 accepted **110 theorems with empty transitive axiom sets**. The scripted audit on the author’s workstation returned exit code 0. These proofs concern the transport model; they do not verify the entire program, floating-point DSP or acoustic quality.
+C handles live microphone DSP and Rust handles mixing. Python handles the interface and supervision. [Startup and DSP verification](docs/research/native-startup.md). For the transport model, Lean 4.36.0 accepted **110 theorems with empty transitive axiom sets**. The scripted audit on the author’s workstation returned exit code 0. These proofs concern the transport model; they do not verify the entire program, floating-point DSP or acoustic quality.
 
 | Explore | What you will find |
 | --- | --- |
@@ -70,6 +70,6 @@ Rust and C handle PCM transport and mixing. Python handles the interface, proces
 | [Dependencies and licenses](docs/release-dependencies.md) | Third-party obligations |
 | [Capture provenance](docs/assets/README.md) | Original 4K frames and hashes |
 
-**Release status:** the author reports successful clean-checkout acceptance on the existing Arch workstation, including private wheel installation and cancellation checks. See the [acceptance record](docs/research/clean-install-evidence.md) and [source distribution review](docs/research/release-review.md). An independent clean operating system and a wheel-inclusive distribution are not validated. The F acoustic module is experimental: universal echo cancellation has not been demonstrated, and end-to-end latency has not been established.
+**Release status:** the author reports successful acceptance of the earlier checkout on the existing Arch workstation, including private wheel installation and cancellation checks. See the [acceptance record](docs/research/clean-install-evidence.md) and [source distribution review](docs/research/release-review.md). The new native path still needs real microphone and game testing. The F acoustic module is experimental: universal echo cancellation has not been demonstrated, and end-to-end latency has not been established.
 
 [MIT License](LICENSE) · Third-party components retain their own licenses.

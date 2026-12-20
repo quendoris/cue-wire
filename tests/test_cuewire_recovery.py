@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -41,6 +42,31 @@ class RestartTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"passed endpoint preflight"):
                 session.run_with_hotkeys([])
         self.assertFalse(self.path.exists())
+
+    def test_sigkill_and_immediate_restart(self):
+        # A killed listener leaves a real AF_UNIX pathname behind. Keep
+        # systemd and Hyprland out of this isolated process-level test.
+        program="""
+import os, signal, socket, sys
+s=socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+os.chmod(sys.argv[1],0o600)
+s.listen(1)
+print("ready",flush=True)
+signal.pause()
+"""
+        with subprocess.Popen([sys.executable,"-c",program,str(self.path)],
+                              stdout=subprocess.PIPE) as child:
+            try:
+                self.assertEqual(child.stdout.readline(),b"ready\n")
+            finally:
+                child.kill()
+                child.wait(timeout=3)
+        self.assertTrue(self.path.is_socket())
+        with patch.object(hotkeys,"require_lua",side_effect=RuntimeError("passed endpoint preflight")):
+            with self.assertRaisesRegex(RuntimeError,"passed endpoint preflight"):
+                session.run_with_hotkeys([])
+        self.bind().listen(1)
 
     def test_live_and_bound_endpoints_untouched(self):
         sock=self.bind()

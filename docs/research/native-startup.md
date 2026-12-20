@@ -1,0 +1,109 @@
+# Native microphone processing and startup timing
+
+This is a candidate for workstation testing. The 40 ms launch target and
+end-to-end microphone latency have yet to be measured on Arch with Hyprland,
+PipeWire, the user's devices and the game.
+
+## Running the prepared build
+
+From a clean Git checkout after updating the branch, run the following.
+
+```bash
+./run --prepare --refresh
+./run
+```
+
+Use `--library-dir /absolute/path` on the first launch if no folder is saved.
+Close normally with Ctrl+C. Start again with `./run` alone.
+The prepared runtime uses the Rust mixer and a native C microphone worker.
+The Python standard library handles the terminal, supervision and graph checks.
+The optional reference implementation keeps its original pinned dependencies.
+The native path never probes these packages and skips wheel and venv setup.
+The explicit `--bootstrap` command builds from source again on every launch.
+
+## Reading the measurements
+
+```bash
+python3 -m json.tool .audit/last-startup.json
+```
+
+The report is replaced after the first interactive frame of a managed launch.
+It survives normal exit. If a launch fails earlier, the previous report remains.
+Use the interrupted session journal under `.audit/crashes` for that case.
+The report contains numeric timings and counts only.
+
+* `elapsed_ms` runs from the Bash entry timestamp through the first successful
+  stdout flush of the interactive workspace. If no Bash timestamp is available,
+  timing begins in the launcher. Terminal emulation and monitor scanout after
+  that write are outside this measurement.
+* `offsets_ms` contains cumulative offsets. Subtract consecutive timestamps to
+  isolate preparation, scope setup, hotkeys, library checks, device resolution,
+  microphone registration, mixer startup and workspace restoration.
+* `tty_ms`, `render_ms` and `write_ms` measure terminal setup, first frame
+  computation and the write plus flush. The verification line covers only
+  artifact validation. The microphone ready line covers graph ownership.
+* `cache_hits`, `cache_misses` and `deferred` describe initial library work.
+  Changing the engine binary invalidates old measurements. Check the first
+  launch after an update separately from the next launch with a warm cache.
+
+The managed workspace uses verified cache entries immediately. Other tracks
+go to the existing single low-priority importer after the first frame. Strict
+SHA verification also runs there. Startup reserves the original slot IDs and
+prioritizes saved bindings. Each group becomes active only after every path
+has a confirmed plan. Edits supersede pending restoration. Unsupported tracks
+never receive an unmeasured gain. Legacy profiles with the same path in
+multiple slots keep eager loading because live import requires unique paths.
+Folder updates still use inotify. There is no periodic directory scan.
+
+## Recovery after a killed terminal
+
+Super+C targets the marked CueWire scope. A compositor action such as
+Super+Shift+C can kill a terminal without running the guardian's cleanup.
+The next managed launch and explicit preparation serialize on the same
+private lock. They require an inactive scope before removing a stale endpoint.
+The path must be a single-link, owned 0600 socket with a refused connection,
+no matching kernel socket and unchanged identity. A live session, a socket
+bound before listen, an unknown file or an uncertain check blocks recovery.
+The next managed launch also checks session-tagged temporary key registrations
+and preserves unfinished crash evidence. No automatic relaunch occurs.
+
+## Processing contract and tests
+
+[Native DSP](../../tools/cuewire_dsp.c) implements the strong live path
+with onset masking, periodic and broadband guards, STFT, frequency and time
+medians, HPSS, attack and tail suppression and two checked PCM16 rounding
+steps. The raw signal at absolute magnitude above 32112 is preserved.
+[The worker](../../tools/cuewire_dsp_worker.c) uses two bounded 16-slot
+queues inside the bridge. Only the processing thread can wait for a slot.
+[The bridge](../../tools/voice_m91_pw_deadline_bridge.c) retains
+same-coordinate dry fallback and acknowledged timeline resets. The output
+clock remains independent of the worker. No microphone PCM is sent to Python
+in native mode.
+
+```bash
+python3 -B -m unittest discover -s tests -p 'test_cuewire_*.py'
+```
+
+For an offline numerical comparison, run the following with the reference
+environment (NumPy 2.3.5 and SciPy 1.17.0) and a local C compiler.
+
+```bash
+python3 -B tests/cuewire_native_reference.py
+```
+
+The six deterministic signals include silence, broadband noise, isolated
+clicks, two steady pitches with clicks and a changing harmonic series with
+noise bursts. This run compared 1,190,656 published samples. One differed
+by one PCM16 unit. Onset counts, active tiles and nonzero weights for the
+published prefix matched. Native output was identical at different fragment
+sizes. The unpublished live tail is excluded. Other compilers, recordings
+and listening conditions still require testing. Optional arguments accept
+local mono PCM16 WAVs at 48 kHz up to 60 seconds each. The comparison opens
+no audio devices and makes no recordings.
+
+For a live A/B check with an existing pinned interpreter, explicitly select
+the reference path with `./run --prepare --refresh --acoustic-python /absolute/path/to/python`.
+A plain `./run --prepare --refresh` returns to the native worker. Retain the
+normalizer settings for the comparison. Check speech, keyboard clicks,
+music transitions, rapid hotkeys, terminal closure and immediate manual
+restart while the game is connected.

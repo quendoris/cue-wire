@@ -1,6 +1,6 @@
 # Runtime dependency and license ledger — pre-release
 
-Scope: source launcher and accepted M9.6e audio runtime. Not legal certification
+This ledger covers the source launcher, native audio runtime and optional reference path. Not legal certification
 or a complete binary SBOM. Distinguish required host services, installed build
 tools, optional features, and bundled release payloads.
 
@@ -8,9 +8,9 @@ tools, optional features, and bundled release payloads.
 | --- | --- | --- |
 | CueWire Rust/C/Python | Own implementation | MIT, repository LICENSE |
 | Rust std | Native mixer; no Cargo third-party crates | Rust MIT OR Apache-2.0; check actual linked runtime notices for binaries |
-| CPython stdlib | UI, supervisor, DSP host | PSF terms; host-provided |
-| NumPy 2.3.5 | PCM math | BSD-3-Clause, wheel bundled notices separate |
-| SciPy 1.17.0 | FFT, signal, ndimage | BSD-3-Clause, wheel bundled notices separate |
+| CPython stdlib | UI, supervisor, graph validation | PSF terms; host-provided |
+| NumPy 2.3.5 | Optional reference PCM math | BSD-3-Clause, wheel bundled notices separate |
+| SciPy 1.17.0 | Optional reference FFT, signal, ndimage | BSD-3-Clause, wheel bundled notices separate |
 | PipeWire / WirePlumber | Audio graph and native library | Host provided; PipeWire MIT core with exceptions; inspect exact packaged components |
 | FFmpeg | Decode and loudness measurement | Host provided; LGPL/GPL depending on build, not bundled |
 | Hyprland | Temporary Lua hotkeys | Host provided; inspect actual installed release |

@@ -1,18 +1,16 @@
 # Offline foreground launch on Arch and Hyprland
 
-Install the host dependencies before preparation. These are Git, Python,
+Install the host dependencies before preparation. These are Git, Python 3.11 or newer,
 Bash, Hyprland with dynamic Lua bindings, a systemd user manager, PipeWire,
 WirePlumber, FFmpeg with the fd input protocol, coreutils, Cargo/rustc,
 a C compiler and pkg-config with libpipewire-0.3 development metadata.
 The launcher never installs system packages or changes device defaults.
 
-Use a clean checkout. Prepare the pinned wheels first if needed.
+Use a clean checkout. The live DSP runs on a C worker thread in the PipeWire bridge. The UI and supervisor use the Python standard library. Normal preparation and launch need no scientific Python packages, pip, wheel downloads or venv.
 
     ./run --prepare
     ./run --library-dir "$HOME/Music"
 
-For a compatible existing Python use
-`./run --prepare --acoustic-python "$HOME/.venvs/cuewire-voice-lab/bin/python"`.
 Subsequent launches use `./run`. Preparation builds the locked offline Rust
 engine and C bridge and records executable SHA-256 values in
 `.audit/prepared-runtime/manifest.json`. This explicit build is separate
@@ -21,7 +19,7 @@ from the audio session. Use Ctrl+C to cancel preparation.
 A normal launch verifies the Git revision, tracked files, manifest and
 executable hashes before entering the managed foreground session. It never
 builds or invokes pip. After a source update or incomplete build, use
-`./run --prepare --refresh` with your preferred Python options. The previous
+`./run --prepare --refresh` to build the native path. The previous
 private runtime directory is retained under `.audit/prepared-runtime-old-*`.
 The engine in `target/release` is rebuilt in place.
 
@@ -30,7 +28,15 @@ An unpacked source archive without Git metadata can use
 the build inside the managed scope and removes its temporary directory
 after verified shutdown. It remains available for isolated install tests.
 
-## Local wheel fallback
+See [startup timing and the native DSP comparison](research/native-startup.md).
+
+## Optional Python reference path
+
+For an existing laboratory interpreter use
+`./run --prepare --refresh --acoustic-python "$HOME/.venvs/cuewire-voice-lab/bin/python"`.
+Only explicit reference options select this path. A leftover wheels directory
+has no effect on a default preparation. Run `./run --prepare --refresh` without
+reference options to return to native DSP.
 
 Pins initially mirror the historical research requirements (numpy 2.3.5,
 scipy 1.17.0). The operator's successful workstation audit reported these exact versions. A compatible explicit interpreter wins; otherwise host interpreter
@@ -39,8 +45,8 @@ If no compatible interpreter or reviewed local wheels exist, fail with
 instructions. Pillow/fonts are optional capture dependencies; Lean, test
 tools and historical neural models are not runtime requirements.
 
-For offline fallback place the exact platform-compatible wheels and
-wheels.json in release/wheels or pass --wheelhouse /absolute/directory.
+For offline reference mode pass `--wheelhouse /absolute/directory` or use
+`--force-private-python` with the reviewed pack in `release/wheels`.
 Manifest shape: two entries numpy and scipy, each with filename and sha256.
 Manifest itself must be authenticated with release contents; a self-supplied
 digest is not proof of upstream provenance. Only direct local wheel URLs

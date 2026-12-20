@@ -6,9 +6,9 @@ CueWire lets you speak into your microphone while sending music, memes or other 
 
 ## 1. System requirements
 
-This version has been exercised on Arch Linux x86-64 with Hyprland, PipeWire, WirePlumber and a user systemd manager. Hyprland must support temporary Lua bindings. Windows, macOS and other desktop environments have not been verified. Before starting, make sure your microphone and playback device work.
+Earlier builds were exercised on Arch Linux x86-64 with Hyprland, PipeWire, WirePlumber and a user systemd manager. Hyprland must support temporary Lua bindings. Windows, macOS and other desktop environments have not been verified. Before starting, make sure your microphone and playback device work.
 
-Building and running from a checkout requires Git, Python, Bash, Cargo/rustc, a C compiler, pkg-config, FFmpeg, PipeWire (including CLI tools and libpipewire headers), WirePlumber and coreutils. The local wheel pack targets CPython 3.14 x86-64 with glibc; pip is required for preparing and installing wheels. See [offline-launch.md](offline-launch.md) for the exact requirements and pins. Lean, neural models and Pillow are not required for ordinary playback. Install any missing system packages yourself; CueWire does not invoke the system package manager.
+Building and running from a checkout requires Git, Python, Bash, Cargo/rustc, a C compiler, pkg-config, FFmpeg, PipeWire (including CLI tools and libpipewire headers), WirePlumber and coreutils. Use Python 3.11 or newer with the standard library. See [offline-launch.md](offline-launch.md) for the exact requirements and pins. Lean, neural models and Pillow are not required for ordinary playback. Install any missing system packages yourself; CueWire does not invoke the system package manager.
 
 ## 2. Get CueWire
 
@@ -27,13 +27,7 @@ Check Python:
 python3 --version
 ```
 
-The current wheel pack targets 3.14.x. If your Python already has NumPy 2.3.5 and SciPy 1.17.0, CueWire can use it. Otherwise prepare the local libraries once:
-
-```bash
-python3 tools/prepare_release_wheels.py
-```
-
-This command downloads files from PyPI and checks their hashes without installing system packages. Internet access is needed for this step only. Reuse the local pack on subsequent launches.
+The default microphone processor runs inside the C PipeWire bridge. It needs no NumPy, SciPy or virtual environment. The Python implementation remains available for [comparison](research/native-startup.md).
 
 ## 3. Prepare sounds
 
@@ -59,7 +53,9 @@ Copy a file into the selected folder while CueWire runs. Closing the writer or m
 
 Replace the path with your own and keep the terminal open. Prepare a clean Git checkout once per revision. Later `./run` launches verify existing artifacts. Use `./run --prepare --refresh` after updating the source. For an archive without Git, `./run --bootstrap --library-dir "$HOME/CueWire-sounds"` creates a temporary build on each launch.
 
-The microphone can briefly carry uncorrected voice during warm-up or processing delays. Workspace ready includes artifact checks and UI preparation. Acoustic processing can finish warming up later.
+Cached track measurements are available immediately. Missing measurements run one at a time after the first frame, starting with saved bindings. A group activates when all its tracks are ready. During DSP delays the microphone can briefly carry uncorrected speech.
+
+After the first frame, `.audit/last-startup.json` records `elapsed_ms` from the start of `./run` through the first terminal flush. The `offsets_ms` values are cumulative milestones. See [startup timing](research/native-startup.md).
 
 ![Overview — initial workspace](assets/screenshots/01-overview.png)
 
@@ -135,7 +131,7 @@ RMS is the root-mean-square level; PK is the peak level. Both are expressed in d
 
 Use Ctrl+C in the terminal for normal exit. After temporary hotkeys have been registered, Super+C terminates CueWire’s managed process group (systemd scope). This is CueWire’s temporary binding, not a universal desktop shortcut.
 
-Once the scope is confirmed inactive, the private runtime is removed. Your saved bindings and folder selection remain. To check the scope, run this from the project directory:
+Closing the terminal through a compositor binding such as Super+Shift+C can interrupt cleanup. Run `./run` again. CueWire checks for stale control sockets and temporary bindings after the session ends. It refuses to take over a live session. Prepared binaries and profiles persist. Check the scope from the project directory.
 
 ```bash
 bash tools/cuewire_scope.sh check
@@ -148,7 +144,8 @@ Expect `INACTIVE`. If cleanup is unverified, do not manually remove a potentiall
 | Symptom | What to check |
 | --- | --- |
 | Missing host prerequisites | Missing programs in the message and [requirements](offline-launch.md) |
-| Pinned numpy/scipy missing | Prepare wheels or specify a compatible interpreter with `--acoustic-python /absolute/path/to/python` |
+| Socket in use | Check the scope as above. Never unlink the socket by hand |
+| Slow startup | Compare the milestones in `.audit/last-startup.json`. The explicit `--bootstrap` mode rebuilds each time |
 | No cues configured | Select an existing audio folder using `--library-dir` |
 | Gesture cannot be assigned | Physical NumPad, unused gesture, no prefix or desktop conflict |
 | Voice but no music | Active cue, Music send and Master send |

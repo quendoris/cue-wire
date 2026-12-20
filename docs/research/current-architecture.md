@@ -1,25 +1,24 @@
-# Current signal contract — M9.6e
+# Current signal contract for the native DSP candidate
 
-Source checkpoint `7f01096f86880304651712eede41e1f3b5add580`. M1/M4 neural inference and M5 Speex AEC are
-NOT required in this runtime. M6 is a research ancestor, not identical F.
+The default launch uses the [native microphone worker](native-startup.md). The M9.6e mathematical reference is preserved below.
 
 ## 1. Routing
 
 ~~~text
 physical ALSA mic
  -> native PipeWire capture, bounded raw PCM16 ring
- -> Python AcousticE(SparseCompactStream, strong)
+ -> C AcousticE strong worker in the bridge process
  -> native wet return / absolute coordinate dry fallback and taper
  -> intermediate cuewire-m91-e-source
  -> Rust 48 kHz f32 PCM mixer
  -> final CueWire Microphone (mono voice + music send) -> game
-WAV -> validate/measure/decode -> mixer -> local stereo and game send
+Local audio file -> validate/measure/decode -> mixer -> local stereo and game send
 ~~~
 
 Without --acoustic use selected physical source directly. Digital cue does
 not enter F. Physical leakage still possible. Final mic, not intermediate
 F, is selected in game. [Session](../../tools/cuewire_acoustic_session.py),
-[worker](../../tools/voice_m91_terminal.py), [PCM](../../src/pcm_live.rs).
+[worker](../../tools/cuewire_dsp_worker.c), [PCM](../../src/pcm_live.rs).
 
 ## 2. F acoustic permission
 
@@ -60,11 +59,11 @@ Quadratic rises 650–1450, 1000–2000, 900–1850 Hz; high tapers
 unknown pitch protected below 4200 Hz per compact protocol.
 [Compact](../../tools/voice_m88_compact.py),
 [incremental](../../tools/voice_m85_incremental_stream.py).
-Sparse tiles 256, future 1408, retained history 1536, raw cap 4096,
-cache cap 64. Dry tiles skip spectral analysis. FixedSTFT preserves
-specific float32/complex64/float64 operations and startup-checks installed
-SciPy on two fixtures; not universal FFT equivalence.
-[Sparse](../../tools/voice_m89_sparse.py), [fixed](../../tools/voice_m89_fixed.py).
+The [native DSP](../../tools/cuewire_dsp.c) uses 256-sample tiles, a
+240-sample evidence clock, 1440 samples of finalized gain lookahead and
+an 8192-sample raw history ring. Dry tiles skip spectral synthesis. The
+reference keeps its own cache bounds and SciPy transform checks.
+[Sparse reference](../../tools/voice_m89_sparse.py), [fixed](../../tools/voice_m89_fixed.py).
 
 ## 4. Conditional PCM arithmetic
 
@@ -91,8 +90,7 @@ input amplitude contract is stricter than full PCM16.
 
 Raw and wet rings 8192 frames each, absolute monotonic coordinates.
 Bounded startup EMPTY, first foreground PCM requires request+3072 raw
-frames and sufficient wet. Reserve 0, nominal lead 64 ms, NOT physical
-latency. Quantum variable. Late wet prefixes discarded, no moving them
+frames in active mode. The nominal 64 ms lead is a buffering parameter. Quantum variable. Late wet prefixes discarded, no moving them
 to later sample positions. Active F publishes:
 
     g = min(previous_gain+1,128,remaining_wet_after_current)
@@ -127,7 +125,7 @@ min(previous+1/4800,required). Multiply and clamp ±0.875 then cast f32.
 240 samples/5 ms, full-scale release 4800/100 ms.
 [Engine](../../src/mixer/engine.rs).
 
-FFmpeg ebur128 measures decoded track. For measured integrated L and
+FFmpeg ebur128 measures the decoded track. The managed launcher can defer cache misses to the live importer. Only confirmed plans are playable. For measured integrated L and
 true peak P, target T=-20 send or -8.3 local:
 
     applied_dB = min(T-L,+6,-3-(P+.1))

@@ -599,6 +599,7 @@ def main(argv:list[str]|None=None)->int:
     ap.add_argument("--pcm",action="store_true",help="experimental M8 PCM transport; requires managed hotkeys and workspace")
     ap.add_argument("--normalize",action="store_true",help="measure configured tracks and use fixed per-track gain; requires PCM")
     ap.add_argument("--acoustic",action="store_true",help="explicit F preprocessing inside the managed PCM session")
+    ap.add_argument("--native-dsp",action="store_true",help="in-process acoustic C worker")
     ap.add_argument("--acoustic-python",help="absolute path to tested voice-lab Python")
     ap.add_argument("--acoustic-bridge",help="path to tested native v3 bridge")
     ap.add_argument("--bootstrap",action="store_true",help="explicit offline source preparation inside owned scope")
@@ -613,16 +614,19 @@ def main(argv:list[str]|None=None)->int:
             raise SessionError("--library-dir requires managed PCM run and excludes --cue")
         if a.bootstrap and (not a.acoustic or not a.pcm or not (a.run or a.inside_scope) or not a.workspace or not (a.hotkeys or a.hotkeys_token) or a.acoustic_bridge):
             raise SessionError("--bootstrap requires managed acoustic PCM and builds its own bridge")
-        if a.force_private_python and (not a.bootstrap or a.acoustic_python or not a.wheelhouse):
-            raise SessionError("--force-private-python requires --bootstrap, wheelhouse and no explicit Python")
+        if a.force_private_python and (not a.bootstrap or a.acoustic_python):
+            raise SessionError("--force-private-python requires --bootstrap and no explicit Python")
         if a.wheelhouse and not a.bootstrap:
             raise SessionError("--wheelhouse requires --bootstrap")
         if a.runtime_dir and not (a.inside_scope and a.bootstrap and a.hotkeys_token):
             raise SessionError("Internal runtime directory requires scoped bootstrap")
         if a.inside_scope and a.bootstrap and not a.runtime_dir:
             raise SessionError("Scoped bootstrap needs guardian runtime directory")
-        if a.acoustic and (not a.pcm or not (a.run or a.inside_scope) or (not a.bootstrap and (not a.acoustic_python or not a.acoustic_bridge))):
-            raise SessionError("--acoustic requires managed PCM run and explicit Python and bridge paths")
+        if a.native_dsp and (a.bootstrap or not a.acoustic or a.acoustic_python):
+            raise SessionError("--native-dsp requires a prepared acoustic bridge only")
+        if a.acoustic and (not a.pcm or not (a.run or a.inside_scope) or
+                           (not a.bootstrap and (not a.acoustic_bridge or not (a.native_dsp or a.acoustic_python)))):
+            raise SessionError("--acoustic requires managed PCM, a bridge and a DSP selection")
         if not a.acoustic and (a.acoustic_python or a.acoustic_bridge):
             raise SessionError("Acoustic paths require --acoustic")
         if a.normalize and not a.pcm:
@@ -724,6 +728,7 @@ def main(argv:list[str]|None=None)->int:
         if a.normalize:args.append("--normalize")
         if a.acoustic:
             args.append("--acoustic")
+            if a.native_dsp:args.append("--native-dsp")
             if a.acoustic_python:args.extend(["--acoustic-python",a.acoustic_python])
             if a.acoustic_bridge:args.extend(["--acoustic-bridge",str(Path(a.acoustic_bridge).resolve())])
         if a.bootstrap:

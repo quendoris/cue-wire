@@ -11,11 +11,13 @@
 struct acoustic_link {
     uint64_t submitted, reset_to, pressure, resets, skipped, packets;
     int write_errno;
+    void *context;
+    ssize_t (*post)(void *,const uint8_t *,size_t);
 };
 static int acoustic_write(int fd,struct acoustic_link *link,
                           const uint8_t *packet,size_t bytes)
 {
-    ssize_t written=write(fd,packet,bytes);
+    ssize_t written=link->post?link->post(link->context,packet,bytes):write(fd,packet,bytes);
     if(written==(ssize_t)bytes)return 1;
     if(written<0 && (errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR)){
         link->pressure++;

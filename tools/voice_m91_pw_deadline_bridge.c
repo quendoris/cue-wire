@@ -20,6 +20,9 @@
 #include <spa/buffer/meta.h>
 #include "voice_m92_active.h"
 #include "voice_m98_transport.h"
+#ifdef CUEWIRE_NATIVE_DSP
+#include "cuewire_dsp_worker.h"
+#endif
 
 struct session;
 struct endpoint {
@@ -133,7 +136,13 @@ static bool drain_wet(struct session *s)
 {
     /* At most four 4096-byte reads per callback. Never block. */
     for(unsigned i=0;i<4;i++){
-        ssize_t got=read(STDIN_FILENO,s->pending+s->pending_n,4096);
+        uint8_t *dst=s->pending+s->pending_n;
+        ssize_t got;
+#ifdef CUEWIRE_NATIVE_DSP
+        if(s->link.context)got=cw_worker_read(s->link.context,dst,4096);
+        else
+#endif
+            got=read(STDIN_FILENO,dst,4096);
         if(got<0 && (errno==EAGAIN || errno==EWOULDBLOCK))return true;
         if(got<0 && errno==EINTR)continue;
         if(got<=0)return false;
@@ -194,7 +203,7 @@ static void process_input(struct endpoint *e,struct pw_buffer *b)
     }
     s->have_tick=true;s->prev_tick=t.ticks;s->prev_n=n;
     if(!send_pcm(s,d->data,d->maxsize,c->offset,n)){
-        stop(s,s->link.write_errno?"acoustic capture pipe write failed":
+        stop(s,s->link.write_errno?"acoustic capture transport failed":
             s->acoustic?"raw capture capacity or coordinate fault":
             "capture pipe or outstanding PCM capacity");return;
     }
@@ -215,7 +224,7 @@ static void process_output(struct endpoint *e,struct pw_buffer *b)
         stop(s,"source request exceeds capacity");return;
     }
     s->armed=true;
-    if(!drain_wet(s)){stop(s,"invalid or closed E return pipe");return;}
+    if(!drain_wet(s)){stop(s,"invalid or closed E return transport");return;}
     uint64_t a=s->raw.out;
     s->render_attempts++;
     s->last_request=n;
@@ -323,9 +332,14 @@ static bool serial_ok(const char *s)
 }
 int main(int argc,char **argv)
 {
+    bool native=false;
+#ifdef CUEWIRE_NATIVE_DSP
+    native=argc==5 && !strcmp(argv[4],"--native");
+    struct cw_dsp_stats dsp={0};
+#endif
     if((argc!=4 && argc!=5) || !serial_ok(argv[1]) ||
-       (argc==5 && strcmp(argv[4],"--acoustic"))){
-        fprintf(stderr,"usage: %s PHYSICAL_OBJECT_SERIAL seconds(0=foreground,10..120) SUPERVISOR_PID [--acoustic]\n",argv[0]);return 2;
+       (argc==5 && !native && strcmp(argv[4],"--acoustic"))){
+        fprintf(stderr,"usage: %s PHYSICAL_OBJECT_SERIAL seconds(0=foreground,10..120) SUPERVISOR_PID [--acoustic|--native]\n",argv[0]);return 2;
     }
     char *end=NULL;long seconds=strtol(argv[2],&end,10);
     if(end==argv[2] || *end || (seconds!=0 && (seconds<10 || seconds>120)))return 2;
@@ -334,15 +348,18 @@ int main(int argc,char **argv)
     long parent=strtol(argv[3],&pid_end,10);
     if(*pid_end || parent<=1 || parent!=getppid() ||
        prctl(PR_SET_PDEATHSIG,SIGKILL)<0 || parent!=getppid())return 2;
-    struct stat st;
-    if(fstat(STDIN_FILENO,&st)<0 || !S_ISFIFO(st.st_mode) ||
-       fstat(STDOUT_FILENO,&st)<0 || !S_ISFIFO(st.st_mode) ||
-       fpathconf(STDOUT_FILENO,_PC_PIPE_BUF)<1040)return 2;
-    int fd=dup(STDOUT_FILENO);
-    if(fd<0 || fcntl(fd,F_SETFD,FD_CLOEXEC)<0 ||
-       fcntl(fd,F_SETFL,O_NONBLOCK)<0 ||
-       fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK)<0 ||
-       dup2(STDERR_FILENO,STDOUT_FILENO)<0)return 2;
+    int fd=-1;
+    if(!native){
+        struct stat st;
+        if(fstat(STDIN_FILENO,&st)<0 || !S_ISFIFO(st.st_mode) ||
+           fstat(STDOUT_FILENO,&st)<0 || !S_ISFIFO(st.st_mode) ||
+           fpathconf(STDOUT_FILENO,_PC_PIPE_BUF)<1040)return 2;
+        fd=dup(STDOUT_FILENO);
+        if(fd<0 || fcntl(fd,F_SETFD,FD_CLOEXEC)<0 ||
+           fcntl(fd,F_SETFL,O_NONBLOCK)<0 ||
+           fcntl(STDIN_FILENO,F_SETFL,O_NONBLOCK)<0 ||
+           dup2(STDERR_FILENO,STDOUT_FILENO)<0)return 2;
+    }
     signal(SIGPIPE,SIG_IGN);
     if(seconds)alarm((unsigned)seconds+5);
     pw_init(NULL,NULL);
@@ -358,6 +375,13 @@ int main(int argc,char **argv)
        (seconds && pw_loop_update_timer(loop,timer,&duration,NULL,false)<0)){
         s.fault="loop initialization failed";goto cleanup;
     }
+#ifdef CUEWIRE_NATIVE_DSP
+    if(native){
+        s.link.context=cw_worker_start();
+        if(!s.link.context){s.fault="cannot start native DSP thread";goto cleanup;}
+        s.link.post=cw_worker_post;
+    }
+#endif
     if(!connect_endpoint(&s.input,argv[1]) || !connect_endpoint(&s.source,NULL)){
         s.fault="stream connection failed";goto cleanup;
     }
@@ -366,7 +390,13 @@ cleanup:
     s.stopping=true;
     if(s.source.stream)pw_stream_destroy(s.source.stream);
     if(s.input.stream)pw_stream_destroy(s.input.stream);
-    pw_main_loop_destroy(s.loop);pw_deinit();close(fd);alarm(0);
+#ifdef CUEWIRE_NATIVE_DSP
+    if(s.link.context && !cw_worker_stop(s.link.context,&dsp) && !s.fault)
+        s.fault="native DSP worker fault";
+#endif
+    pw_main_loop_destroy(s.loop);pw_deinit();
+    if(fd>=0)close(fd);
+    alarm(0);
     bool ok=!s.fault && !s.ring.fault && !s.raw.fault && s.raw.started && s.raw.out>0 &&
             s.raw.in==s.sent && s.raw.out==s.deadline.wet_frames+s.deadline.dry_frames &&
             s.ring.out==s.deadline.wet_frames+s.deadline.discarded_return_frames+s.link.skipped &&
@@ -377,6 +407,15 @@ cleanup:
     if(s.fault)printf("\"%s\"",s.fault);else printf("null");
 #define U64(name,value) printf(",\n  \"" name "\":%"PRIu64,(uint64_t)(value))
 #define BOOL(name,value) printf(",\n  \"" name "\":%s",(value)?"true":"false")
+#ifdef CUEWIRE_NATIVE_DSP
+    BOOL("native_dsp",native);
+    if(native){
+        U64("dsp_input_frames",dsp.received);U64("dsp_output_frames",dsp.emitted);
+        U64("dsp_onsets",dsp.onsets);U64("dsp_active_tiles",dsp.active_tiles);
+        U64("dsp_weighted",dsp.weighted);U64("dsp_changed",dsp.changed);
+        U64("dsp_peak_bypass",dsp.peaks);
+    }
+#endif
     BOOL("source_registered",s.source.registered);BOOL("capture_streaming",s.input.streaming);
     BOOL("source_streaming",s.source.streaming);BOOL("consumer_left",s.consumer_left);
     BOOL("timed_out",s.timed_out);BOOL("interrupted",s.interrupted);

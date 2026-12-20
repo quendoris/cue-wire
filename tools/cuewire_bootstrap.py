@@ -140,6 +140,22 @@ def choose_python(work,explicit,wheelhouse,force=False):
     if not probe(p):raise RuntimeError("Private venv failed pinned import check")
     return p
 
+def build_bridge(root,bridge,flags,env):
+    checked(["cc","-std=gnu11","-O3","-ffp-contract=off","-pthread",
+             "-Wall","-Wextra","-Werror","-DCUEWIRE_NATIVE_DSP","-DBRIDGE_RESERVE=0",
+             root/"tools/voice_m91_pw_deadline_bridge.c",root/"tools/cuewire_dsp.c",
+             root/"tools/cuewire_dsp_worker.c",*flags,"-lm","-o",bridge],cwd=root,env=env)
+
+
+def reference_python(root,work,explicit,wheelhouse,force):
+    # Old laboratory pipeline only on explicit request. A leftover wheels
+    # directory must never silently switch the production DSP.
+    if not (explicit or wheelhouse or force):
+        return None
+    wheels=Path(wheelhouse).resolve() if wheelhouse else root/"release/wheels" if force else None
+    return choose_python(work,explicit,wheels,force)
+
+
 def prepare(root,work,explicit=None,wheelhouse=None,force=False):
     base=runtime_root(root)
     if work.parent!=base or not re.fullmatch(r"session-[A-Za-z0-9_-]+",work.name) or work.is_symlink():
@@ -155,14 +171,12 @@ def prepare(root,work,explicit=None,wheelhouse=None,force=False):
     os.environ["PYTHONDONTWRITEBYTECODE"]="1"
     os.environ["OPENBLAS_NUM_THREADS"]="1"
     flags=shlex.split(checked(["pkg-config","--cflags","--libs","libpipewire-0.3"],capture=True).stdout)
-    python=choose_python(work,explicit,wheelhouse,force)
+    python=reference_python(root,work,explicit,wheelhouse,force)
     print("[cuewire] Building native components offline; Super+C cancels",flush=True)
     checked(["cargo","build","--release","--locked","--offline"],cwd=root,env=env)
     bridge=work/"native-bridge"
-    checked(["cc","-std=gnu11","-O2","-Wall","-Wextra","-Werror",
-             "-DBRIDGE_RESERVE=0",root/"tools/voice_m91_pw_deadline_bridge.c",
-             *flags,"-o",bridge],cwd=root,env=env)
+    build_bridge(root,bridge,flags,env)
     binary=work/"cargo/release/cuewire"
     if not all(p.is_file() and os.access(p,os.X_OK) for p in (binary,bridge)):
         raise RuntimeError("Native build did not produce expected executables")
-    return binary,str(python),str(bridge)
+    return binary,str(python) if python else None,str(bridge)

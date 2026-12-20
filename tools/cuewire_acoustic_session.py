@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 import cuewire_crash as crash
@@ -68,30 +69,37 @@ def launch(mic,python,bridge):
     from cuewire_session import scope_active,scope_marked
     if not scope_active() or not scope_marked():
         raise RuntimeError("Acoustic preprocessing requires owned CueWire scope")
-    python=Path(python).expanduser()
+    native=python is None
+    if not native:python=Path(python).expanduser()
     bridge=Path(bridge).resolve(strict=True)
-    if not python.is_absolute() or not python.is_file() or not os.access(python,os.X_OK):
+    if not native and (not python.is_absolute() or not python.is_file() or not os.access(python,os.X_OK)):
         raise RuntimeError("Explicit executable acoustic Python path required")
     if not bridge.is_file() or not os.access(bridge,os.X_OK):
         raise ValueError("Explicit executable acoustic bridge required")
     if not mic.startswith("alsa_input."):
         raise RuntimeError("Acoustic mode requires a physical ALSA source")
-    if any(props(r).get("node.name") in (SOURCE,CAPTURE) for r in graph()):
-        raise RuntimeError("Existing F nodes; refusing takeover")
     fd=crash.open_log("acoustic.log")
-    child=None
+    child=lock=None
     try:
-        script=Path(__file__).resolve().with_name("voice_m91_terminal.py")
         started=time.monotonic()
-        child=subprocess.Popen([str(python),str(script),"--mic",mic,
-                                "--bridge",str(bridge),"--acoustic"],
-                               stdin=subprocess.DEVNULL,stdout=fd,stderr=fd,
+        if native:
+            from voice_m91_terminal import physical_serial
+            lock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+            lock.bind("\0cuewire-e-"+str(os.getuid()))
+            serial=physical_serial(graph(),mic)
+            argv=[str(bridge),serial,"0",str(os.getpid()),"--native"]
+        else:
+            if any(props(r).get("node.name") in (SOURCE,CAPTURE) for r in graph()):
+                raise RuntimeError("Existing F nodes; refusing takeover")
+            script=Path(__file__).resolve().with_name("voice_m91_terminal.py")
+            argv=[str(python),str(script),"--mic",mic,"--bridge",str(bridge),"--acoustic"]
+        child=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=fd,stderr=fd,
                                env={**os.environ,"PYTHONFAULTHANDLER":"1","PYTHONUNBUFFERED":"1"})
-        crash.event("acoustic-start",child_pid=child.pid)
+        crash.event("acoustic-start",child_pid=child.pid,native=native)
         end=time.monotonic()+10
         while time.monotonic()<end:
             if child.poll() is not None:raise RuntimeError("F exited during startup")
-            pids=native_children(child.pid,bridge)
+            pids={child.pid} if native else native_children(child.pid,bridge)
             if pids and own_nodes(graph(),mic,pids):break
             time.sleep(.04 if pids else .02)
         else:raise RuntimeError("F graph did not acquire exact physical input")
@@ -118,4 +126,6 @@ def launch(mic,python,bridge):
                 os.lseek(fd,0,os.SEEK_SET)
                 # Aggregate diagnostics only, no PCM or input event logs.
                 print(os.read(fd,16384).decode("utf-8","replace"),flush=True)
-        finally:os.close(fd)
+        finally:
+            os.close(fd)
+            if lock is not None:lock.close()

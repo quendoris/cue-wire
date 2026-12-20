@@ -11,12 +11,10 @@ case "${1:-}" in
     --bootstrap)
         # One-session source build, including for archives without Git metadata.
         shift
-        args=()
-        if [[ -d "$PWD/release/wheels" ]]; then args+=(--wheelhouse "$PWD/release/wheels"); fi
-        exec python3 tools/cuewire_session.py --run --workspace --hotkeys --pcm --normalize --acoustic --bootstrap "${args[@]}" "$@"
+        exec python3 tools/cuewire_session.py --run --workspace --hotkeys --pcm --normalize --acoustic --bootstrap "$@"
         ;;
     -h|--help)
-        printf '%s\n' './run --prepare [--refresh] [--wheelhouse DIR | --acoustic-python FILE]' \
+        printf '%s\n' './run --prepare [--refresh] (native DSP by default) [--wheelhouse DIR | --acoustic-python FILE]' \
             './run --bootstrap [session options]  (explicit temporary build)'
         ;;
 esac

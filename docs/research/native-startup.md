@@ -42,6 +42,9 @@ The report contains numeric timings and counts only.
 * `tty_ms`, `render_ms` and `write_ms` measure terminal setup, first frame
   computation and the write plus flush. The verification line covers only
   artifact validation. The microphone ready line covers graph ownership.
+* `native_dsp` is 1 for the in-process C worker and 0 for the optional
+  Python reference. The Runtime panel shows the selected backend when
+  the mixer reports a connected acoustic input.
 * `cache_hits`, `cache_misses` and `deferred` describe initial library work.
   Changing the engine binary invalidates old measurements. Check the first
   launch after an update separately from the next launch with a warm cache.

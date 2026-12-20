@@ -354,6 +354,7 @@ class LiveModel(Model):
         import cuewire_tui_live as backend
         self.backend = backend
         self.managed = managed
+        self.dsp_backend = ""
         self.report = backend.LiveReport(False, "not yet checked")
         self.graph_checks: tuple = ()
         self.graph_checked_at = 0.0
@@ -498,11 +499,14 @@ def panel_lines(model: Model, name: str) -> list[str]:
     if isinstance(model, LiveModel):
         r = model.report
         if name == "Runtime":
+            acoustic=r.connected and r.mic=="cuewire-m91-e-source"
+            mode="OFFLINE" if not r.connected else "LIVE / F" if acoustic else "LIVE / RAW"
+            dsp=(model.dsp_backend or "F input") if acoustic else "off" if r.connected else "unknown"
             return [
-                "Mode      LIVE / RAW",
+                "Mode      "+mode,
                 "Engine    " + ("responding" if r.connected else "OFFLINE"),
                 "Socket    " + r.socket_acl,
-                "DSP       M6 not live",
+                "DSP       "+dsp,
             ]
         if name == "Devices":
             return [
@@ -523,7 +527,7 @@ def panel_lines(model: Model, name: str) -> list[str]:
             ]
         if name == "Safety":
             return [
-                "UI startup  no",
+                "Launch      managed" if model.managed else "UI startup  no",
                 "Socket ACL  " + r.socket_acl,
                 "Default set no (UI)",
                 "Cleanup    untested",
@@ -903,13 +907,14 @@ def run_demo(no_motion:bool=False,mono:bool=False,live:bool=False,
              managed:bool=False,workspace:bool=False,
              cues:tuple[str,...]=(),workspace_tab:int=0,engine_alive=None,
              restore_state:bool=False,initial_folder=None,auto_import=False,
-             library_watch=None,rejected=(),deferred=None)->int:
+             library_watch=None,rejected=(),deferred=None,dsp_backend="")->int:
     if managed and not live:
         raise ValueError("Managed UI requires real authenticated live backend")
     state=LiveModel(motion=not no_motion,mono=mono,
                     managed=managed) if live else Model(
         motion=not no_motion,mono=mono)
     if live:
+        if managed:state.dsp_backend=dsp_backend
         state.refresh(announce=True)
         if managed and not state.report.connected:
             raise RuntimeError("Managed engine disappeared before TUI started")

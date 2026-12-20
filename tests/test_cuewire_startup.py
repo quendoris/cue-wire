@@ -29,6 +29,18 @@ class Startup(unittest.TestCase):
         self.enterContext(patch.object(editor, "keypad_present", return_value=True))
         self.enterContext(patch.dict(os.environ, {"CUEWIRE_NO_LOUDNESS_CACHE": "1"}))
 
+    def test_signal_path_requires_a_connected_acoustic_input(self):
+        m = ui.LiveModel(managed=True)
+        m.dsp_backend = "native C"
+        for connected, mic, label in [
+                (False, "cuewire-m91-e-source", "unknown"),
+                (True, "alsa_input.test", "off"),
+                (True, "cuewire-m91-e-source", "native C")]:
+            m.report = live.LiveReport(connected, "fixture", mic=mic)
+            self.assertEqual(ui.panel_lines(m, "Runtime")[-1], "DSP       "+label)
+        m.dsp_backend = "Python"
+        self.assertIn("Python", ui.panel_lines(m, "Runtime")[-1])
+
     def test_engine_start_queues_only_missing_original_ids(self):
         with patch.object(session, "scope_active", return_value=True), \
              patch.object(session, "scope_marked", return_value=True), \
@@ -91,6 +103,7 @@ class Startup(unittest.TestCase):
         start = time.monotonic_ns()
         journal = crash.begin(self.root, "b"*32)
         self.enterContext(patch.object(crash, "ACTIVE", journal))
+        crash.event("acoustic-start", native=True)
         crash.event("engine-ready", cache_hits=0, cache_misses=1)
         crash.event("library-deferred", count=1)
         report = self.root/".audit/last-startup.json"
@@ -125,3 +138,4 @@ class Startup(unittest.TestCase):
         self.assertEqual(result["elapsed_ms"], result["offsets_ms"]["first-frame"])
         self.assertGreaterEqual(result["elapsed_ms"], result["offsets_ms"]["workspace-ready"])
         self.assertEqual(result["deferred"], 1)
+        self.assertEqual(result["native_dsp"], 1)

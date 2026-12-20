@@ -115,6 +115,8 @@ def first_frame(start, flushed, *, tty_ms, render_ms, write_ms):
                 if name not in stages:
                     continue
                 offsets[name] = (row["monotonic_ns"]-start)//1_000_000
+                if name == "acoustic-start":
+                    report["native_dsp"] = int(row.get("native") is True)
                 if name == "engine-ready":
                     for key in ("cache_hits", "cache_misses"):
                         report[key] = int(row[key])

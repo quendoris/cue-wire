@@ -347,7 +347,8 @@ def confirmed_cues(cues,response):
 
 
 def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
-               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False,acoustic_child=None,library_folder=None,library_watch=None)->int:
+               no_motion:bool,mono:bool,workspace:bool=False,pcm:bool=False,normalize:bool=False,acoustic_child=None,library_folder=None,library_watch=None,
+               native_dsp:bool=False)->int:
     """Start supervisor and TUI IN THE SAME verified transient cgroup."""
     if not scope_active() or not scope_marked():
         raise SessionError("Refusing direct unscoped internal run")
@@ -430,6 +431,7 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
                                             live=True,managed=True,workspace=True,
                                             cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None),
                                             restore_state=True,initial_folder=library_folder,
+                                            dsp_backend=("native C" if native_dsp else "Python") if acoustic_child is not None else "",
                                             auto_import=normalize,library_watch=library_watch,rejected=rejected,deferred=deferred)
             except RuntimeError as exc:
                 crash.failure("tui-runtime-failure",detail=str(exc)[:500],engine_exit=child.poll(),acoustic_exit=acoustic_child.poll() if acoustic_child is not None else None)
@@ -711,7 +713,8 @@ def main(argv:list[str]|None=None)->int:
                     import cuewire_acoustic_session as acoustic
                     with acoustic.launch(mic,a.acoustic_python,a.acoustic_bridge) as worker:
                         return run_inside(acoustic.SOURCE,monitor,cues,a.latency_ms,a.no_motion,a.mono,
-                                          workspace=True,pcm=True,normalize=a.normalize,acoustic_child=worker,library_folder=folder,library_watch=watch)
+                                          workspace=True,pcm=True,normalize=a.normalize,acoustic_child=worker,library_folder=folder,
+                                          library_watch=watch,native_dsp=a.acoustic_python is None)
                 if a.pcm:
                     if a.normalize:
                         return run_inside(mic,monitor,cues,a.latency_ms,a.no_motion,a.mono,workspace=True,pcm=True,normalize=True,library_folder=folder,library_watch=watch)

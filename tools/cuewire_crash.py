@@ -278,6 +278,56 @@ def trim_log(path):
         os.close(fd)
 
 
+PLAYBACK_FIELDS = (
+    "cue_underruns", "music_peak_frames", "pump_gap_us", "capture_gap_us",
+    "send_gap_us", "local_gap_us", "send_backlog_frames", "local_backlog_frames",
+)
+PLAYBACK_LINE = re.compile(rb"^\[cuewire/playback-v1\]" + b"".join(
+    b" " + name.encode("ascii") + rb"=([0-9]{1,20})" for name in PLAYBACK_FIELDS
+) + rb"$", re.MULTILINE)
+
+
+def _tail(path):
+    fd = open_file(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        size = os.fstat(fd).st_size
+        return os.pread(fd, 16384, max(0, size - 16384))
+    finally:
+        os.close(fd)
+
+
+def playback_report(path):
+    """Keep numeric playback diagnostics after a normal exit, outside the audio loop."""
+    try:
+        lines = PLAYBACK_LINE.findall(_tail(path / "engine.log"))
+        if len(lines) != 1:
+            return
+        report = dict(zip(PLAYBACK_FIELDS, map(int, lines[0])))
+        if any(value >= 2**64 for value in report.values()):
+            return
+        report["schema"] = 1
+        try:
+            # Native stderr may contain status lines before the JSON summary.
+            tail = _tail(path / "acoustic.log")
+            bridge = json.loads(tail[tail.index(b"{"):])
+            if (isinstance(bridge, dict) and bridge.get("native_dsp") is True
+                    and bridge.get("schema") == "cuewire-M9.1f-deadline-bridge-v1"):
+                report["bridge"] = {
+                    key: bridge[key] for key in ("clock_warnings", "capture_backpressure_events",
+                                                "dry_bypass_frames", "publication_age_max_ns")
+                    if type(bridge.get(key)) is int and 0 <= bridge[key] < 2**64
+                }
+        except (OSError, RuntimeError, ValueError):
+            pass  # The mixer summary is useful without the optional microphone bridge.
+        audit = path.parent.parent
+        private_dir(audit, exact=False)
+        pending = path / "playback.pending"
+        write_record(pending, report)
+        os.replace(pending, audit / "last-playback.json")
+    except (OSError, RuntimeError, ValueError):
+        pass  # Diagnostic failures must not affect shutdown or cleanup.
+
+
 def finish(path, result, cleanup_ok, *, abandoned=False):
     """Called only by a lock-owning guardian, never by a live audio worker."""
     private_dir(path)
@@ -287,6 +337,8 @@ def finish(path, result, cleanup_ok, *, abandoned=False):
         event_at(path, "cleanup-unverified", returncode=result)
         return kind, path
     if kind == "normal":
+        if reason != "panic":
+            playback_report(path)
         shutil.rmtree(path)
         return kind, None
     # If a guardian was killed while finalizing, retain the existing manifest

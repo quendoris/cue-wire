@@ -24,9 +24,9 @@ jobs:
           python3 -B -m unittest discover -s tests -p 'test_cuewire_*.py'
           cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tests/voice_m98_transport_selftest.c -o "$RUNNER_TEMP/cuewire-m98-test"
           "$RUNNER_TEMP/cuewire-m98-test"
-          if ! pkg-config --exists libpipewire-0.3; then
+          if ! pkg-config --exists libpipewire-0.3 || ! command -v ffmpeg >/dev/null; then
             sudo apt-get -qq update
-            sudo apt-get -y --no-install-recommends install libpipewire-0.3-dev
+            sudo apt-get -y --no-install-recommends install libpipewire-0.3-dev ffmpeg
           fi
           cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tools/voice_m91_pw_deadline_bridge.c $(pkg-config --cflags --libs libpipewire-0.3) -o "$RUNNER_TEMP/cuewire-bridge"
           python3 -B - <<'PYTHON'
@@ -39,7 +39,11 @@ jobs:
           PYTHON
           cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tests/voice_capture_callback.c $(pkg-config --cflags --libs libpipewire-0.3) -o "$RUNNER_TEMP/cuewire-capture-test"
           "$RUNNER_TEMP/cuewire-capture-test"
-          if command -v ffmpeg >/dev/null && ffmpeg -hide_banner -protocols | grep -q '^  fd$'; then
+          # Constrain only this synthetic test and its children to one allowed CPU.
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          taskset -c "$cpu" cargo test --locked --offline --bin cuewire playback_under_load -- --ignored --nocapture
+          cargo test --locked --offline actual_ffmpeg_mono_stereo_and_resampling -- --ignored
+          if ffmpeg -hide_banner -protocols | grep -q '^  fd$'; then
             cargo test --locked --offline real_compressed_audio_analysis_and_decode -- --ignored
           fi
       - name: Generate and validate offline mixer WAV preview

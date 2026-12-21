@@ -58,6 +58,52 @@ never receive an unmeasured gain. Legacy profiles with the same path in
 multiple slots keep eager loading because live import requires unique paths.
 Folder updates still use inotify. There is no periodic directory scan.
 
+## Playback under load
+
+The live mixer reads up to 48,000 stereo frames (375 KiB) ahead from the
+current decoder. The first 960 frames (20 ms of source audio) still suffice
+to start or resume a cue. A short file can start as soon as EOF is confirmed.
+Stop and replacement clear decoded music immediately. The existing five
+millisecond transition applies to music only. The offline scheduler keeps
+its original 4,800-frame limit.
+
+Audio I/O wakes the mixer as soon as a useful pipe is ready. An idle wait
+times out after 1 ms to check controls. Local playback and the game send
+share a single render clock. If one pipe is blocked, its bounded queue can
+retain up to 1,200 already mixed frames (25 ms). The other output can keep
+moving within that limit. The mixer tries writes immediately, including the
+last block of each turn. Pending mixed audio can delay an audible stop under
+backpressure. PipeWire, device and OS pipe buffering are additional.
+The 750 ms transport stall check remains in place.
+
+After a normal managed exit, inspect the latest available report.
+
+```bash
+python3 -m json.tool .audit/last-playback.json
+```
+
+* `cue_underruns` counts music starvation events. `music_peak_frames`
+  records the largest decoded reserve reached in this session.
+* `pump_gap_us` measures the longest gap between mixer turns during a cue.
+  `capture_gap_us`, `send_gap_us` and `local_gap_us` measure the largest
+  observed intervals between input or output progress. These include
+  normal PipeWire block timing. They cannot identify hardware dropouts.
+* `send_backlog_frames` and `local_backlog_frames` show peak pending frames
+  after writes. A peak of 1,200 means that branch used the entire queue.
+* Optional `bridge` counters describe microphone timing and correction
+  over the full session. See the capture timing section below.
+
+Only numeric counters survive normal cleanup. A crash, emergency stop or
+missing summary can leave the previous report in place. Check the file
+time before interpreting it. Crash journals are kept separately.
+
+The offline tests simulate an 800 ms decoder interruption, short writes,
+different output speeds, and rapid stop and replacement. CI also runs the
+Rust mixer and FFmpeg with two competing processes on one CPU, feeding
+synthetic input through pipes and comparing both outputs byte for byte.
+The test uses stand-ins for the physical audio endpoints. It cannot measure
+device latency or guarantee uninterrupted playback during CPU starvation.
+
 ## Recovery after a killed terminal
 
 Super+C targets the marked CueWire scope. A compositor action such as

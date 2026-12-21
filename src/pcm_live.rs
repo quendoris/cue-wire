@@ -2,6 +2,8 @@
 //! output pipes, no raw microphone loopback and no independent cue players.
 //! Not a native real-time PipeWire callback; fail closed on stalled I/O.
 mod transport;
+#[cfg(test)]
+mod load;
 use crate::{loudness_live,ready::{self,Interest}};
 use transport::Transport;
 use cuewire::{Config,mix_name,mixer::{

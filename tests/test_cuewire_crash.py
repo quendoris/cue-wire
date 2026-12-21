@@ -17,6 +17,9 @@ import cuewire_tui as ui
 
 TOKEN = "a"*32
 IDENT = "b"*32
+PLAYBACK = (b"[cuewire/playback-v1] cue_underruns=0 music_peak_frames=48000 "
+            b"pump_gap_us=5150 capture_gap_us=5300 send_gap_us=5411 local_gap_us=8110 "
+            b"send_backlog_frames=0 local_backlog_frames=240\n")
 
 
 class CrashJournal(unittest.TestCase):
@@ -49,6 +52,54 @@ class CrashJournal(unittest.TestCase):
             c.stop_at(p, reason)
             self.assertEqual(c.finish(p,rc,True), ("normal",None))
             self.assertFalse(p.exists())
+
+    def test_clean_playback_report_is_bounded_private_and_numeric(self):
+        fd = c.open_log("engine.log")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b"private name " * 4096 + b"\n" + PLAYBACK + b"shutdown\n")
+        fd = c.open_log("acoustic.log")
+        with os.fdopen(fd, "wb") as f:
+            f.write(b'graph ready\n{"schema":"cuewire-M9.1f-deadline-bridge-v1",'
+                    b'"native_dsp":true,"clock_warnings":7,"dry_bypass_frames":false,'
+                    b'"publication_age_max_ns":68000000,"unknown":"private device"}\n')
+        c.stop("quit")
+        self.assertEqual(c.finish(self.path,0,True), ("normal",None))
+        self.assertFalse(self.path.exists())
+        target = self.root/".audit"/"last-playback.json"
+        self.assertEqual(target.stat().st_mode & 0o777,0o600)
+        self.assertEqual(json.loads(target.read_text()), {
+            "schema":1,"cue_underruns":0,"music_peak_frames":48000,
+            "pump_gap_us":5150,"capture_gap_us":5300,"send_gap_us":5411,
+            "local_gap_us":8110,"send_backlog_frames":0,"local_backlog_frames":240,
+            "bridge":{"clock_warnings":7,"publication_age_max_ns":68000000}})
+
+    def test_invalid_or_missing_playback_report_keeps_previous_and_allows_cleanup(self):
+        target = self.root/".audit"/"last-playback.json"
+        target.write_text("previous")
+        for i, data in enumerate((b"",PLAYBACK+PLAYBACK,PLAYBACK.replace(b"5150",b"-1"),
+                                  PLAYBACK.replace(b"5150",b"18446744073709551616"),
+                                  PLAYBACK.rstrip()+b" path=test\n")):
+            p = c.begin(self.root,f"{i:032x}")
+            fd = c.open_file(p/"engine.log",os.O_WRONLY|os.O_CREAT)
+            with os.fdopen(fd,"wb") as f:
+                f.write(data)
+            c.stop_at(p,"exit")
+            self.assertEqual(c.finish(p,0,True), ("normal",None))
+            self.assertEqual(target.read_text(),"previous")
+
+    def test_playback_diagnostics_cannot_follow_symlinks_or_interfere_with_stop(self):
+        victim = self.root/"untouched"
+        victim.write_text("original")
+        target = self.root/".audit"/"last-playback.json"
+        target.symlink_to(victim)
+        (self.path/"acoustic.log").symlink_to(victim)
+        with os.fdopen(c.open_log("engine.log"),"wb") as f:
+            f.write(PLAYBACK)
+        c.stop("ctrl-c")
+        self.assertEqual(c.finish(self.path,0,True), ("normal",None))
+        self.assertFalse(target.is_symlink())
+        self.assertNotIn("bridge",json.loads(target.read_text()))
+        self.assertEqual(victim.read_text(),"original")
 
     def test_observed_failure_overrides_stop_marker(self):
         c.failure("engine-failed", returncode=9)

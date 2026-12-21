@@ -42,6 +42,19 @@ class AcousticSessionTests(unittest.TestCase):
         with self.assertRaisesRegex(s.SessionError,"F preprocessing exited"):
             s.wait_live(mixer,a.SOURCE,"sink",acoustic_child=f)
         mixer.poll.assert_not_called()
+    def test_acoustic_runtime_failure_even_if_mixer_also_exits(self):
+        bridge,mixer=MagicMock(),MagicMock()
+        bridge.poll.return_value=mixer.poll.return_value=None
+        self.assertTrue(s.runtime_alive(mixer,bridge))
+        self.assertTrue(s.runtime_alive(mixer,None))
+        bridge.poll.return_value=1
+        for code in (None,2):
+            mixer.poll.return_value=code
+            with self.assertRaisesRegex(s.SessionError,r"Acoustic bridge exited \(1\).*acoustic\.log"):
+                s.runtime_alive(mixer,bridge)
+        bridge.poll.return_value=None
+        self.assertFalse(s.runtime_alive(mixer,bridge))
+        self.assertFalse(s.runtime_alive(mixer,None))
     def test_cli_no_implicit_acoustic(self):
         for args in (["--run","--acoustic"],["--run","--acoustic-python","/x"],["--check","--acoustic"]):
             with self.subTest(args=args),patch.object(s,"refuse_existing",side_effect=AssertionError("no scope")):

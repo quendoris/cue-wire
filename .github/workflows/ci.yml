@@ -37,6 +37,8 @@ jobs:
           boot.build_bridge(pathlib.Path.cwd(), pathlib.Path(os.environ["RUNNER_TEMP"])/"native-bridge",
                             shlex.split(flags.stdout), os.environ.copy())
           PYTHON
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror -DBRIDGE_RESERVE=0 tests/voice_capture_callback.c $(pkg-config --cflags --libs libpipewire-0.3) -o "$RUNNER_TEMP/cuewire-capture-test"
+          "$RUNNER_TEMP/cuewire-capture-test"
           if command -v ffmpeg >/dev/null && ffmpeg -hide_banner -protocols | grep -q '^  fd$'; then
             cargo test --locked --offline real_compressed_audio_analysis_and_decode -- --ignored
           fi

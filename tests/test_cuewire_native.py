@@ -77,6 +77,13 @@ class NativeTests(unittest.TestCase):
             child.wait.assert_called_once()
             lock.return_value.close.assert_called_once()
 
+    def test_capture_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "clock"
+            subprocess.run(["cc", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
+                            "tests/voice_capture_clock.c", "-o", exe], cwd=ROOT, check=True)
+            subprocess.run([exe], timeout=10, check=True)
+
     def test_replay_and_native_transport(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "test"

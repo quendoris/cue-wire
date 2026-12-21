@@ -301,6 +301,15 @@ def wait_live(child:subprocess.Popen, mic:str,monitor:str,timeout:float=7.0,*,ac
     raise SessionError(f"CueWire engine did not become ready within {timeout:g} seconds")
 
 
+def runtime_alive(child:subprocess.Popen,acoustic_child)->bool:
+    """A lost acoustic source can also cause pw-record to exit."""
+    if acoustic_child is not None:
+        status=acoustic_child.poll()
+        if status is not None:
+            raise SessionError(f"Acoustic bridge exited ({status}). Check acoustic.log and engine.log")
+    return child.poll() is None
+
+
 def stop_engine(child:subprocess.Popen)->None:
     """Try Rust's proper cleanup first, then only the owned child.
 
@@ -429,7 +438,7 @@ def run_inside(mic:str,monitor:str,cues:list[str],latency_ms:int,
             try:
                 return cuewire_tui.run_demo(no_motion=no_motion,mono=mono,
                                             live=True,managed=True,workspace=True,
-                                            cues=tuple(cues),engine_alive=lambda:child.poll() is None and (acoustic_child is None or acoustic_child.poll() is None),
+                                            cues=tuple(cues),engine_alive=lambda:runtime_alive(child,acoustic_child),
                                             restore_state=True,initial_folder=library_folder,
                                             dsp_backend=("native C" if native_dsp else "Python") if acoustic_child is not None else "",
                                             auto_import=normalize,library_watch=library_watch,rejected=rejected,deferred=deferred)

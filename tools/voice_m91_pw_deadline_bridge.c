@@ -20,6 +20,7 @@
 #include <spa/buffer/meta.h>
 #include "voice_m92_active.h"
 #include "voice_m98_transport.h"
+#include "cuewire_capture_clock.h"
 #ifdef CUEWIRE_NATIVE_DSP
 #include "cuewire_dsp_worker.h"
 #endif
@@ -39,7 +40,7 @@ struct session {
     struct acoustic_link link;
     bool acoustic;
     int pcm_fd;
-    uint64_t sent,stamp[BRIDGE_CAP],age_count,age_min,age_max;
+    uint64_t sent,stamp[BRIDGE_CAP],age_count,age_min,age_max,age_max_frame;
     uint8_t pending[4096+1040];
     size_t pending_n;
     uint64_t capture_packets,wet_packets;
@@ -47,9 +48,10 @@ struct session {
     uint64_t first_pcm_ready,min_pcm_ready,min_pcm_remaining;
     uint64_t first_raw_remaining,min_raw_remaining,max_raw_remaining;
     bool last_render_started;
-    bool armed,stopping,timed_out,interrupted,consumer_left,have_tick,foreground;
+    bool armed,stopping,timed_out,interrupted,consumer_left,foreground;
+    struct capture_clock clock;
     const char *fault;
-    uint64_t prearm_frames,input_blocks,output_blocks,prev_tick,prev_n;
+    uint64_t prearm_frames,input_blocks,output_blocks;
     uint64_t no_buffer,zero_requested,flagged_input,clock_faults;
     uint32_t input_min,input_max,output_min,output_max;
 };
@@ -174,7 +176,7 @@ static bool drain_wet(struct session *s)
 static void process_input(struct endpoint *e,struct pw_buffer *b)
 {
     struct session *s=e->s;struct spa_buffer *buf=b->buffer;
-    if(!e->format_ok || !buf || buf->n_datas!=1 || !buf->datas[0].chunk){
+    if(!e->format_ok || !buf || buf->n_datas!=1 || !buf->datas || !buf->datas[0].chunk){
         stop(s,"invalid capture buffer");return;
     }
     struct spa_data *d=&buf->datas[0];struct spa_chunk *c=d->chunk;
@@ -195,13 +197,13 @@ static void process_input(struct endpoint *e,struct pw_buffer *b)
         s->flagged_input++;stop(s,"flagged capture chunk");return;
     }
     struct pw_time t={0};
-    if(pw_stream_get_time_n(e->stream,&t,sizeof(t))<0 ||
-       t.rate.num!=1 || t.rate.denom!=48000 || t.now<=0 ||
-       b->time!=(uint64_t)t.now || t.size!=n ||
-       (s->have_tick && (t.ticks<=s->prev_tick || t.ticks-s->prev_tick!=s->prev_n))){
-        s->clock_faults++;stop(s,"capture graph coordinate mismatch");return;
-    }
-    s->have_tick=true;s->prev_tick=t.ticks;s->prev_n=n;
+    int status=pw_stream_get_time_n(e->stream,&t,sizeof(t));
+    const char *fault=capture_clock_observe(&s->clock,s->acoustic,s->sent,
+        (struct capture_observation){
+            .status=status,.num=t.rate.num,.denom=t.rate.denom,.frames=n,
+            .now=t.now,.buffer_time=b->time,.size=t.size,.ticks=t.ticks
+        });
+    if(fault){s->clock_faults++;stop(s,fault);return;}
     if(!send_pcm(s,d->data,d->maxsize,c->offset,n)){
         stop(s,s->link.write_errno?"acoustic capture transport failed":
             s->acoustic?"raw capture capacity or coordinate fault":
@@ -213,7 +215,7 @@ static void process_input(struct endpoint *e,struct pw_buffer *b)
 static void process_output(struct endpoint *e,struct pw_buffer *b)
 {
     struct session *s=e->s;struct spa_buffer *buf=b->buffer;
-    if(!e->format_ok || !buf || buf->n_datas!=1 || !buf->datas[0].data ||
+    if(!e->format_ok || !buf || buf->n_datas!=1 || !buf->datas || !buf->datas[0].data ||
        !buf->datas[0].chunk || buf->datas[0].maxsize<2){
         stop(s,"invalid source buffer");return;
     }
@@ -267,7 +269,7 @@ static void process_output(struct endpoint *e,struct pw_buffer *b)
             if(!stamp || t<stamp){stop(s,"invalid publication clock");return;}
             uint64_t age=t-stamp;
             if(!s->age_count || age<s->age_min)s->age_min=age;
-            if(age>s->age_max)s->age_max=age;
+            if(age>s->age_max){s->age_max=age;s->age_max_frame=j;}
             s->age_count++;
         }
     }
@@ -432,6 +434,27 @@ cleanup:
     U64("output_min_frames",s.output_min);U64("output_max_frames",s.output_max);
     U64("no_buffer",s.no_buffer);U64("zero_requested",s.zero_requested);
     U64("flagged_input",s.flagged_input);U64("clock_faults",s.clock_faults);
+    U64("clock_warnings",s.clock.warnings);
+    U64("clock_query_errors",s.clock.query_errors);
+    U64("clock_rate_mismatches",s.clock.rate_mismatches);
+    U64("clock_invalid_time",s.clock.invalid_time);
+    U64("clock_time_skew",s.clock.time_skew);
+    U64("clock_size_skew",s.clock.size_skew);
+    U64("clock_repeated_ticks",s.clock.repeated);
+    U64("clock_backwards_ticks",s.clock.backwards);
+    U64("clock_step_mismatches",s.clock.step_changes);
+    if(s.clock.last_issue){
+        const struct capture_observation *o=&s.clock.last;
+        printf(",\n  \"clock_last_issue\":\"%s\"",s.clock.last_issue);
+        U64("clock_last_frame",s.clock.last_frame);
+        printf(",\n  \"clock_last_status\":%d",o->status);
+        printf(",\n  \"clock_last_now_ns\":%"PRId64,o->now);
+        U64("clock_last_buffer_ns",o->buffer_time);
+        U64("clock_last_rate_num",o->num);U64("clock_last_rate_denom",o->denom);
+        U64("clock_last_quantum",o->size);U64("clock_last_frames",o->frames);
+        U64("clock_last_tick",o->ticks);U64("clock_last_prev_tick",s.clock.last_prev_tick);
+        U64("clock_last_prev_frames",s.clock.last_prev_frames);
+    }
     U64("capture_backpressure_events",s.link.pressure);
     U64("acoustic_resyncs",s.link.resets);
     U64("acoustic_skipped_frames",s.link.skipped);
@@ -439,6 +462,7 @@ cleanup:
     U64("capture_packets",s.capture_packets);U64("wet_packets",s.wet_packets);
     U64("publication_age_count",s.age_count);U64("publication_age_min_ns",s.age_min);
     U64("publication_age_max_ns",s.age_max);
+    U64("publication_age_max_frame",s.age_max_frame);
     U64("render_attempts",s.render_attempts);
     U64("last_render_request_frames",s.last_request);
     U64("last_render_ready_frames",s.last_ready);

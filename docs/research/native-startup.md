@@ -83,6 +83,36 @@ same-coordinate dry fallback and acknowledged timeline resets. The output
 clock remains independent of the worker. No microphone PCM is sent to Python
 in native mode.
 
+## Capture timing
+
+The time on a [queued capture buffer](https://docs.pipewire.org/structpw__buffer.html)
+can differ from the [latest driver cycle](https://docs.pipewire.org/structpw__time.html)
+when a callback runs late. Both live acoustic backends index valid mono S16
+PCM at 48 kHz by the number of frames actually delivered. A clock discrepancy
+only changes the timing diagnostics. The bridge never skips, duplicates or
+inserts samples to align with a snapshot. It compares adjacent ticks only
+when both snapshots match their buffers, using the previous block length.
+This cannot establish whether the device lost samples before delivery.
+
+Dry validation still fails on the first clock discrepancy. Invalid formats,
+corrupt or discontinuous chunks, raw ring exhaustion, transport errors and
+disconnects remain fatal in live capture.
+
+Read the bridge summary on exit or the crash journal's `acoustic.log`.
+`clock_warnings` counts affected live buffers. Individual counters may
+overlap when a snapshot differs in both time and size. `clock_faults` counts
+terminal clock failures. `clock_last_*` records the last discrepancy and the
+previous matched tick if available. Zero previous frames means no anchor.
+`publication_age_max_frame` identifies the output sample that waited the
+longest inside the bridge. These fields contain no audio.
+
+CI exercises the real input callback with synthetic buffers, injected clock
+discrepancies and an identity worker. It compares every published byte and
+checks the 3072-frame raw reserve across varying block sizes. This test does
+not require a running PipeWire server.
+
+## Offline checks
+
 ```bash
 python3 -B -m unittest discover -s tests -p 'test_cuewire_*.py'
 ```

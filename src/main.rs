@@ -1,5 +1,6 @@
 //! One foreground owner of all CueWire PipeWire nodes and cue players.
 mod pcm_live;
+mod ready;
 mod loudness_live;
 use cuewire::{
     bridge_command, cue_command, mix_name, parse, parse_control,
@@ -486,11 +487,14 @@ impl Supervisor {
     }
 
     fn poll(&mut self)->Result<(), String>{
-        self.finish_prepare();
         if let Some(status)=self.bridge.try_wait().map_err(|e|e.to_string())? {
             return Err(format!("virtual microphone node exited: {status}"));
         }
-        if let Some(p)=self.pcm.as_mut(){return p.poll();}
+        if let Some(p)=self.pcm.as_mut(){
+            p.poll()?;
+            self.finish_prepare();
+            return Ok(());
+        }
         if let Some(voice)=self.voice.as_mut() {
             if let Some(status)=voice.try_wait().map_err(|e|e.to_string())? {
                 return Err(format!("physical microphone stream exited: {status}"));
@@ -629,15 +633,8 @@ struct Event {
 // Linux poll(2). Wake immediately on the next control connection, retaining
 // the 20 ms upper bound for observing shutdown while idle.
 fn wait_control(listener:&UnixListener)->io::Result<()> {
-    use std::os::fd::AsRawFd;
-    #[repr(C)]
-    struct PollFd { fd:i32, events:i16, revents:i16 }
-    unsafe extern "C" { fn poll(fds:*mut PollFd,nfds:std::ffi::c_ulong,timeout:i32)->i32; }
-    let mut fd=PollFd{fd:listener.as_raw_fd(),events:1,revents:0}; // POLLIN
-    // SAFETY: fd is one initialized writable pollfd for the live borrowed listener.
-    let count=unsafe{poll(&mut fd,1,20)};
-    if count<0{return Err(io::Error::last_os_error());}
-    Ok(())
+    use std::os::fd::AsFd;
+    ready::wait([ready::Interest::Read(listener.as_fd())],20).map(|_|())
 }
 
 fn serve_socket(listener:UnixListener,tx:mpsc::Sender<Event>,running:Arc<AtomicBool>){
@@ -755,7 +752,13 @@ fn run(mut config:Config,pcm:bool,normalize:bool)->Result<(),String>{
             eprintln!("[cuewire/event] elapsed_ms={} cue-transition {:?} -> {:?}",runtime_started.elapsed().as_millis(),reported_cue,manager.active_cue());
             reported_cue=manager.active_cue();
         }
-        thread::sleep(Duration::from_millis(if pcm {1} else {25}));
+        if !ended && !INTERRUPTED.load(Ordering::SeqCst) {
+            if let Some(p)=manager.pcm.as_ref() {
+                if let Err(e)=p.wait_for_io(){runtime_error=Some(e);break;}
+            } else {
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
     }
     alive.store(false,Ordering::SeqCst);
     let _=server.join();

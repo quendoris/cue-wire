@@ -1,12 +1,14 @@
 //! M8.3a experimental pipe transport. One capture clock, two bounded
 //! output pipes, no raw microphone loopback and no independent cue players.
 //! Not a native real-time PipeWire callback; fail closed on stalled I/O.
-use crate::loudness_live;
+mod transport;
+use crate::{loudness_live,ready::{self,Interest}};
+use transport::Transport;
 use cuewire::{Config,mix_name,mixer::{
-    engine::{Gain,Gains,Output,TrackGain},stream::Stream,
+    engine::{Gain,Gains,Output,TrackGain},stream::{Stream,LIVE_BUFFER,MAX_BLOCK},
     wav_stream::{WavDecoder,Pump},
 }};
-use std::{io::{self,Read,Write},os::fd::AsRawFd,
+use std::{io::{self,Write},os::fd::AsRawFd,
     process::{Child,ChildStdin,ChildStdout,Command,Stdio},
     time::{Duration,Instant}};
 
@@ -90,16 +92,6 @@ fn graph_command(mode:&str,args:&[String])->Command {
 fn transient(e:&io::Error)->bool{
     matches!(e.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::Interrupted)
 }
-fn flush(pipe:&mut impl Write,bytes:&[u8],offset:&mut usize)->io::Result<bool>{
-    if *offset==bytes.len(){return Ok(false);}
-    match pipe.write(&bytes[*offset..]){
-        Ok(0)=>Err(io::Error::new(io::ErrorKind::WriteZero,"PCM write zero")),
-        Ok(n)=>{*offset+=n;Ok(true)},
-        Err(e) if transient(&e)=>Ok(false),
-        Err(e)=>Err(e),
-    }
-}
-
 // Only the latest 12 ms of actual mixer contributions, in RAM.
 // Snapshot queries do not advance the mixer or retain a history.
 const SCOPE_FRAMES:usize=576;
@@ -139,42 +131,17 @@ impl Scope {
     }
 }
 
-struct Block {
-    capture:[u8;FRAMES*4],
-    used:usize,
-    send:[u8;FRAMES*4],
-    local:[u8;FRAMES*8],
-    send_offset:usize,
-    local_offset:usize,
-    frames:usize,
-}
-impl Block {
-    fn new()->Self{Self{capture:[0;FRAMES*4],used:0,send:[0;FRAMES*4],
-        local:[0;FRAMES*8],send_offset:0,local_offset:0,frames:0}}
-    fn pending(&self)->bool {
-        self.send_offset<self.frames*4 || self.local_offset<self.frames*8
-    }
-    fn encode_with_scope(&mut self,stream:&mut Stream,scope:&mut Scope)->Result<(),String>{
-        if self.pending(){return Err("pending PCM block".into());}
-        let n=self.used/4;
-        if n==0{return Ok(());}
-        let mut voice=[0.;FRAMES];
-        let mut out=[Output::default();FRAMES];
-        for (i,x) in voice[..n].iter_mut().enumerate(){
-            *x=f32::from_le_bytes(self.capture[i*4..i*4+4].try_into().unwrap());
-        }
-        stream.render(&voice[..n],&mut out[..n]).map_err(err)?;
-        scope.push(&out[..n]);
-        for (i,x) in out[..n].iter().enumerate(){
-            self.send[i*4..i*4+4].copy_from_slice(&x.virtual_mic.to_le_bytes());
-            self.local[i*8..i*8+4].copy_from_slice(&x.local_left.to_le_bytes());
-            self.local[i*8+4..i*8+8].copy_from_slice(&x.local_right.to_le_bytes());
-        }
-        self.capture.copy_within(n*4..self.used,0);
-        self.used-=n*4;
-        self.frames=n;self.send_offset=0;self.local_offset=0;
-        Ok(())
-    }
+// Numeric watermarks only. No logging, allocation or device queries per block.
+#[derive(Default)]
+struct Playback {
+    last_turn:Option<Instant>,
+    max_turn:Duration,
+    max_input:Duration,
+    max_send:Duration,
+    max_local:Duration,
+    peak_music:usize,
+    peak_send:usize,
+    peak_local:usize,
 }
 
 pub struct Pcm {
@@ -187,7 +154,8 @@ pub struct Pcm {
     stream:Stream,
     decoder:Option<WavDecoder>,
     normalization:Option<loudness_live::Library>,
-    block:Block,
+    transport:Transport,
+    playback:Playback,
     scope:Scope,
     graph_args:Vec<String>,
     check:Option<Owned>,
@@ -223,7 +191,8 @@ impl Pcm {
         let mut gains=Gains::default();
         if normalization.is_some(){gains.music_local=Gain::new(8000).map_err(err)?;}
         Ok(Self{capture_child,send_child,local_child,input,send,local,
-            stream:Stream::new(gains),decoder:None,normalization,block:Block::new(),scope:Scope{frames:std::collections::VecDeque::with_capacity(SCOPE_FRAMES),cursor:0},
+            stream:Stream::live(gains),decoder:None,normalization,
+            transport:Transport::new(),playback:Playback::default(),scope:Scope{frames:std::collections::VecDeque::with_capacity(SCOPE_FRAMES),cursor:0},
             graph_args:names,check:None,check_started:now,last_check:now,
             last_input:now,last_send:now,last_local:now})
     }
@@ -251,7 +220,11 @@ impl Pcm {
             Err(e)=>{self.stream.stop();Err(err(e))}
         }
     }
-    pub fn stop(&mut self){self.decoder=None;self.stream.stop();}
+    pub fn stop(&mut self){
+        self.playback.last_turn=None;
+        self.decoder=None;
+        self.stream.stop();
+    }
     pub fn gain(&mut self,name:&str,value:u16)->Result<(),String>{
         let mut g=self.stream.requested();
         let v=Gain::new(value).map_err(err)?;
@@ -282,21 +255,12 @@ impl Pcm {
             g.master_send.basis_points(),e[0],e[1],e[2],e[3],
             self.stream.status().clock,self.stream.status().underruns)
     }
-    pub fn poll(&mut self)->Result<(),String>{
-        self.capture_child.running("capture")?;self.send_child.running("send")?;self.local_child.running("local")?;
-        let now=Instant::now();
-        if let Some(check)=self.check.as_mut(){
-            match check.0.try_wait().map_err(err)?{
-                Some(s) if s.success()=>{self.check=None;self.last_check=now;},
-                Some(s)=>return Err(format!("PCM graph verification failed: {s}")),
-                None if now-self.check_started>Duration::from_secs(1)=>return Err("PCM graph verification timeout".into()),
-                None=>{},
-            }
-        }else if now-self.last_check>=GRAPH_PERIOD{
-            self.check=Some(Owned(graph_command("check",&self.graph_args)
-                .stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().map_err(err)?));
-            self.check_started=now;
-        }
+    // Refill in chunks instead of waking FFmpeg for every few voice frames.
+    fn wants_music(&self)->bool{
+        self.decoder.is_some() && self.stream.status().queued<=LIVE_BUFFER-MAX_BLOCK
+    }
+    fn refill(&mut self){
+        if !self.wants_music(){return;}
         // Refill at most four bounded reads per poll. Backpressure
         // never lets the decoder overwrite pending music.
         for _ in 0..4{
@@ -308,30 +272,80 @@ impl Pcm {
                 Err(e)=>{self.stop();eprintln!("[cuewire] cue decoder failed: {e:?}");break;}
             }
         }
-        // Do not advance the source clock until both outputs accepted
-        // the previous block. A slow sink stops the experiment rather
-        // than growing an application queue or silently dropping samples.
-        for _ in 0..8{
-            let b=&mut self.block;
-            if flush(&mut self.send,&b.send[..b.frames*4],&mut b.send_offset).map_err(|e|format!("PCM send write: {e}"))?{
-                self.last_send=now;
-            }
-            if flush(&mut self.local,&b.local[..b.frames*8],&mut b.local_offset).map_err(|e|format!("PCM local write: {e}"))?{
-                self.last_local=now;
-            }
-            if b.pending(){break;}
-            match self.input.read(&mut b.capture[b.used..]){
-                Ok(0)=>return Err("PCM capture EOF".into()),
-                Ok(n)=>{b.used+=n;self.last_input=now;},
-                Err(e) if transient(&e)=>break,
-                Err(e)=>return Err(format!("PCM capture read: {e}")),
-            }
-            b.encode_with_scope(&mut self.stream,&mut self.scope)?;
+        self.playback.peak_music=self.playback.peak_music.max(self.stream.status().queued);
+    }
+
+    pub fn wait_for_io(&self)->Result<(),String>{
+        let [capture,send,local]=self.transport.interests(&self.input,&self.send,&self.local);
+        let music=if self.wants_music(){
+            self.decoder.as_ref().and_then(WavDecoder::readable_pipe)
+                .map_or(Interest::Ignore,Interest::Read)
+        }else{Interest::Ignore};
+        // Wake on useful work. Keep the previous 1 ms upper bound on idle
+        // waits for the separate hotkey channel, even with all pipes stalled.
+        match ready::wait([capture,send,local,music],1){
+            Ok(_)=>Ok(()),
+            Err(e) if e.kind()==io::ErrorKind::Interrupted=>Ok(()),
+            Err(e)=>Err(format!("PCM poll: {e}")),
         }
+    }
+
+    pub fn poll(&mut self)->Result<(),String>{
+        self.capture_child.running("capture")?;self.send_child.running("send")?;self.local_child.running("local")?;
+        let now=Instant::now();
+        if let Some(check)=self.check.as_mut(){
+            match check.0.try_wait().map_err(err)?{
+                Some(s) if s.success()=>{self.check=None;self.last_check=now;},
+                Some(s)=>return Err(format!("PCM graph verification failed: {s}")),
+                None if now-self.check_started>Duration::from_secs(1)=>return Err("PCM graph verification timeout".into()),
+                None=>{},
+            }
+        }
+
+        // Prefill and near-empty queues get first access to the decoder.
+        // Otherwise deliver current PCM before topping up the reserve.
+        let low=self.stream.status().queued<2*MAX_BLOCK;
+        if low {self.refill();}
+        let playing=self.active().is_some();
+        let p=self.transport.pump(&mut self.input,&mut self.send,&mut self.local,
+                                  &mut self.stream,&mut self.scope)?;
+        let now=Instant::now();
+        let stats=&mut self.playback;
+        if playing {
+            if let Some(last)=stats.last_turn.replace(now){
+                stats.max_turn=stats.max_turn.max(now-last);
+                stats.max_input=stats.max_input.max(now-self.last_input);
+                stats.max_send=stats.max_send.max(now-self.last_send);
+                stats.max_local=stats.max_local.max(now-self.last_local);
+            }
+            stats.peak_send=stats.peak_send.max(p.send_backlog);
+            stats.peak_local=stats.peak_local.max(p.local_backlog);
+        } else {stats.last_turn=None;}
+        if p.input {self.last_input=now;}
+        if p.send {self.last_send=now;}
+        if p.local {self.last_local=now;}
         if now-self.last_input>STALL || now-self.last_send>STALL || now-self.last_local>STALL{
-            return Err(format!("PCM transport stalled; capture_ms={} send_ms={} local_ms={} pending={} clock={}",now.duration_since(self.last_input).as_millis(),now.duration_since(self.last_send).as_millis(),now.duration_since(self.last_local).as_millis(),self.block.pending(),self.stream.status().clock));
+            return Err(format!("PCM transport stalled; capture_ms={} send_ms={} local_ms={} pending={} clock={}",now.duration_since(self.last_input).as_millis(),now.duration_since(self.last_send).as_millis(),now.duration_since(self.last_local).as_millis(),self.transport.pending(),self.stream.status().clock));
+        }
+        if !low {self.refill();}
+        if self.check.is_none() && now-self.last_check>=GRAPH_PERIOD{
+            self.check=Some(Owned(graph_command("check",&self.graph_args)
+                .stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().map_err(err)?));
+            self.check_started=now;
         }
         Ok(())
+    }
+}
+
+// Emit a single bounded summary after playback, including on normal shutdown.
+impl Drop for Pcm {
+    fn drop(&mut self){
+        let p=&self.playback;
+        let _=writeln!(io::stderr().lock(),
+            "[cuewire/playback-v1] cue_underruns={} music_peak_frames={} pump_gap_us={} capture_gap_us={} send_gap_us={} local_gap_us={} send_backlog_frames={} local_backlog_frames={}",
+            self.stream.status().underruns,p.peak_music,p.max_turn.as_micros(),
+            p.max_input.as_micros(),p.max_send.as_micros(),p.max_local.as_micros(),
+            p.peak_send,p.peak_local);
     }
 }
 
@@ -350,19 +364,6 @@ mod tests{
         assert!(message.contains("exit status: 1"));
     }
     #[test]
-    fn one_capture_block_produces_both_outputs_and_keeps_partial(){
-        let mut b=Block::new();let mut s=Stream::new(Gains::default());
-        b.capture[..4].copy_from_slice(&0.25f32.to_le_bytes());
-        b.capture[4..7].copy_from_slice(&[1,2,3]);b.used=7;
-        b.encode_with_scope(&mut s,&mut Scope::default()).unwrap();
-        assert_eq!(b.frames,1);assert_eq!(b.used,3);
-        assert_eq!(&b.capture[..3],&[1,2,3]);
-        assert_eq!(f32::from_le_bytes(b.send[..4].try_into().unwrap()),0.2);
-        assert_eq!(&b.local[..8],&[0;8]);
-        assert_eq!(s.status().clock,1);
-        assert!(b.encode_with_scope(&mut s,&mut Scope::default()).is_err());
-    }
-    #[test]
     fn scope_uses_signed_separate_post_limiter_branches(){
         let mut s=Scope::default();
         assert_eq!(s.reply(),"ERROR scope warming");
@@ -378,19 +379,6 @@ mod tests{
         assert_eq!(s.frames.len(),SCOPE_FRAMES);
         assert_eq!(s.cursor,1153);
         assert_eq!(s.reply().split_whitespace().nth(3).unwrap(),"00000000".repeat(96));
-    }
-    #[test]
-    fn partial_sink_writes_never_duplicate_bytes(){
-        struct Short(Vec<u8>);
-        impl Write for Short{
-            fn write(&mut self,b:&[u8])->io::Result<usize>{
-                let n=b.len().min(3);self.0.extend_from_slice(&b[..n]);Ok(n)
-            }
-            fn flush(&mut self)->io::Result<()>{Ok(())}
-        }
-        let mut p=Short(Vec::new());let mut i=0;
-        while flush(&mut p,b"abcdefgh",&mut i).unwrap(){}
-        assert_eq!(p.0,b"abcdefgh");assert_eq!(i,8);
     }
     #[test]
     fn pipe_specs_are_exact_and_raw(){

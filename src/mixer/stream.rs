@@ -5,6 +5,9 @@ use super::engine::{self, Engine, Gains, Input, Output, TrackGain};
 use std::collections::VecDeque;
 
 pub const MAX_BUFFER: usize = 4_800; // 100ms
+// Decode ahead only in the live transport. The hotkey still starts playback
+// at PREFILL, and cut() invalidates all unrendered music immediately.
+pub const LIVE_BUFFER: usize = engine::RATE as usize; // 1s stereo, 375 KiB
 pub const PREFILL: usize = 960; // 20ms
 pub const FADE: usize = 240; // 5ms
 pub const MAX_BLOCK: usize = 960;
@@ -64,6 +67,7 @@ struct Tail {
 pub struct Stream {
     engine: Engine,
     queue: VecDeque<Stereo>,
+    limit: usize,
     cue: Option<Cue>,
     tail: Option<Tail>,
     last: Option<(Stereo, TrackGain)>,
@@ -74,9 +78,15 @@ pub struct Stream {
 
 impl Stream {
     pub fn new(gains: Gains) -> Self {
+        Self::with_limit(gains, MAX_BUFFER)
+    }
+    pub fn live(gains: Gains) -> Self {
+        Self::with_limit(gains, LIVE_BUFFER)
+    }
+    fn with_limit(gains: Gains, limit: usize) -> Self {
         Self {
             engine: Engine::new(gains),
-            queue: VecDeque::with_capacity(MAX_BUFFER),
+            queue: VecDeque::with_capacity(limit), limit,
             cue: None, tail: None, last: None, generation: 0,
             clock: 0, underruns: 0,
         }
@@ -129,13 +139,13 @@ impl Stream {
     }
     pub fn writable(&self,ticket:Ticket)->Result<usize,Error> {
         self.producer(ticket)?;
-        Ok(MAX_BUFFER-self.queue.len())
+        Ok(self.limit-self.queue.len())
     }
     /// All-or-nothing. A producer must retry a full buffer, never overwrite
     /// unread audio. No mutation on invalid samples or stale ticket.
     pub fn push(&mut self,ticket:Ticket,frames:&[Stereo])->Result<(),Error> {
         self.producer(ticket)?;
-        if frames.len()>MAX_BUFFER-self.queue.len() {return Err(Error::BufferFull);}
+        if frames.len()>self.limit-self.queue.len() {return Err(Error::BufferFull);}
         if let Some(i)=frames.iter().position(|x|!x.valid()) {
             return Err(Error::InvalidMusic(i));
         }

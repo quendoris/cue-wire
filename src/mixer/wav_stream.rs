@@ -4,7 +4,7 @@
 //! written. The caller owns the decoder in the existing session scope.
 use super::{pcm_stream::{self, Decoder, MAX_FEED}, stream::{Stream,Ticket}};
 use std::{fs::File, io::{self,Read,Seek,SeekFrom}, path::Path,
-          process::{Child,ChildStdout,Command,Stdio}, os::{fd::AsRawFd,unix::fs::OpenOptionsExt}};
+          process::{Child,ChildStdout,Command,Stdio}, os::{fd::{AsFd,AsRawFd,BorrowedFd},unix::fs::OpenOptionsExt}};
 
 #[derive(Debug)]
 pub enum Error {
@@ -159,6 +159,10 @@ pub fn open_regular(path:&Path)->Result<File,Error>{
 }
 
 impl WavDecoder {
+    /// Do not poll a closed pipe while awaiting successful child exit.
+    pub fn readable_pipe(&self)->Option<BorrowedFd<'_>> {
+        (!self.eof).then(||self.pipe.as_fd())
+    }
     pub fn open(path:&Path,ticket:Ticket)->Result<Self,Error> {
         Self::open_checked(path,ticket,None)
     }

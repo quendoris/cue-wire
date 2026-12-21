@@ -16,7 +16,7 @@ The project began with a nuisance: playing music in voice chat without disruptin
 
 ## Start here
 
-M9.6e has been tested on Arch Linux x86-64 with Hyprland (dynamic Lua bindings), PipeWire, WirePlumber and a user systemd manager. This is a source distribution; a standalone binary distribution is not available.
+CueWire v0.2.0 targets Arch Linux x86-64 with Hyprland (dynamic Lua bindings), PipeWire, WirePlumber and a user systemd manager. Download the [signed source distribution](https://github.com/quendoris/cue-wire/releases/tag/v0.2.0) or use a Git checkout.
 
 Install the [host prerequisites](docs/offline-launch.md). Prepare a clean Git checkout once and select a local audio directory. The directory can be empty.
 
@@ -70,6 +70,6 @@ C handles live microphone DSP and Rust handles mixing. Python handles the interf
 | [Dependencies and licenses](docs/release-dependencies.md) | Third-party obligations |
 | [Capture provenance](docs/assets/README.md) | Original 4K frames and hashes |
 
-**Release status:** the author reports successful acceptance of the earlier checkout on the existing Arch workstation, including private wheel installation and cancellation checks. See the [acceptance record](docs/research/clean-install-evidence.md) and [source distribution review](docs/research/release-review.md). The new native path still needs real microphone and game testing. The F acoustic module is experimental: universal echo cancellation has not been demonstrated, and end-to-end latency has not been established.
+The author tested the native audio path on the target workstation. Microphone processing remains experimental. End-to-end latency and acoustic performance depend on your hardware. See the [v0.2.0 release notes](release/v0.2.0.md) and [signature verification instructions](docs/research/source-release.md).
 
 [MIT License](LICENSE) · Third-party components retain their own licenses.

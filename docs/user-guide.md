@@ -12,14 +12,14 @@ Building and running from a checkout requires Git, Python, Bash, Cargo/rustc, a 
 
 ## 2. Get CueWire
 
-Open a terminal. If Git is installed and you have access to the repository, run these commands in order:
+Use Git to check out the tagged version.
 
 ```bash
-git clone --branch feature/release-hardening https://github.com/quendoris/cue-wire.git
+git clone --branch v0.2.0 https://github.com/quendoris/cue-wire.git
 cd cue-wire
 ```
 
-The first command downloads the source. The second changes your terminal’s working directory to `cue-wire`. A private repository requires authenticated access; a public release has not yet been announced. If using a downloaded source archive instead, extract it and open a terminal in the directory containing `run`. Use that directory for the remaining commands unless a step says otherwise.
+The first command downloads the source. The second changes your terminal’s working directory to `cue-wire`. See [release verification](research/source-release.md) for the signature and checksums. If using a downloaded source archive instead, extract it and open a terminal in the directory containing `run`. Use that directory for the remaining commands unless a step says otherwise.
 
 Check Python:
 
@@ -145,6 +145,7 @@ Expect `INACTIVE`. If cleanup is unverified, do not manually remove a potentiall
 | --- | --- |
 | Missing host prerequisites | Missing programs in the message and [requirements](offline-launch.md) |
 | Socket in use | Check the scope as above. Never unlink the socket by hand |
+| Playback pauses | Exit normally and check [.audit/last-playback.json](research/native-startup.md#playback-under-load) for music underruns and output delays |
 | Slow startup | Compare the milestones in `.audit/last-startup.json`. The explicit `--bootstrap` mode rebuilds each time |
 | No cues configured | Select an existing audio folder using `--library-dir` |
 | Gesture cannot be assigned | Physical NumPad, unused gesture, no prefix or desktop conflict |
@@ -158,4 +159,4 @@ Report the exact error, system version and `git rev-parse HEAD`. Do not publish 
 
 Exit CueWire and check that its scope is inactive. Keep a backup of any assignments, research or screenshots in `.audit` that you want to preserve. Then delete the downloaded CueWire directory using your file manager. A separate sounds folder stays on disk. Leave separately installed system packages alone unless you have checked that other programs do not need them.
 
-**Current limitations:** F is experimental acoustic preprocessing, not guaranteed echo cancellation. Independent clean installation and final release review remain open. [Research documentation](research/README.md) explains what has actually been proved and tested.
+Acoustic preprocessing is experimental. Test your microphone and playback levels with your own devices. [Research documentation](research/README.md) explains what has actually been proved and tested.

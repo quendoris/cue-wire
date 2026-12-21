@@ -1,4 +1,4 @@
-# Runtime dependency and license ledger — pre-release
+# Runtime dependency and license ledger — v0.2.0
 
 This ledger covers the source launcher, native audio runtime and optional reference path. Not legal certification
 or a complete binary SBOM. Distinguish required host services, installed build

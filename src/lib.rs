@@ -8,7 +8,7 @@ pub const MAX_GROUP_MAP: usize = 32768;
 use std::collections::BTreeMap;
 use std::path::{Path,PathBuf};
 
-pub const HELP: &str = r#"CueWire 0.1 — foreground PipeWire virtual microphone
+pub const HELP: &str = concat!("CueWire ", env!("CARGO_PKG_VERSION"), r#" — foreground PipeWire virtual microphone
 
 Usage:
   cuewire doctor
@@ -21,11 +21,10 @@ Usage:
 
 Terminal commands: play N, stop, status, quit. Ctrl+C / SIGTERM cleans owned nodes.
 Use exact PipeWire node.name strings. Audio is not captured from system playback.
-v0.1: raw microphone plus one active sound cue, with cue-only monitoring.
-NumPad 0..9 can trigger cues via optional Hyprland bindings; KP_Decimal stops cues only.
-Hotkeys are opt-in; CueWire never alters Hyprland configuration automatically.
-Voice DSP and global Hyprland key bindings are NOT implemented in this slice.
-"#;
+For the managed soundboard, run ./run --prepare once in a clean checkout, then ./run.
+The managed session uses native microphone DSP, a stereo cue and temporary Hyprland bindings.
+KP_Decimal stops playback by default. Super+C stops the managed scope.
+"#);
 
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub struct Config {

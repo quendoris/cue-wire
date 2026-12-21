@@ -19,7 +19,10 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Validate v0.2.0 source distribution and signing identity
-        if: github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'release: prepare CueWire v0.2.0') || github.ref == 'refs/tags/v0.2.0')
+        if: >-
+          github.event_name == 'push' &&
+          (startsWith(github.event.head_commit.message, 'release: prepare CueWire v0.2.0') ||
+          github.ref == 'refs/tags/v0.2.0')
         run: |
           test "$(git rev-parse refs/tags/v0.1.0)" = 73cb2f8259a354822b1260d05e70b99cdc23d214
           git -c gpg.ssh.allowedSignersFile="$PWD/release/allowed_signers.txt" verify-tag v0.1.0
